@@ -1,9 +1,11 @@
 ---
 name: autoreview
-description: Structured code review through the shared OpenClaw agent-skills installation.
+description: Use when the user explicitly asks for autoreview or second-model structured AI code review of a git-backed diff, local changes, branch, PR, or commit. Triggered by autoreview, Codex, Claude, Droid, Copilot, panel review, and explicit final second-model review closeout.
 ---
 
 # Auto Review
+
+## Contract
 
 - Use canonical [autoreview skill](https://github.com/openclaw/agent-skills/tree/main/skills/autoreview).
 - Before reviewing: read complete installed `~/.agents/skills/autoreview/SKILL.md`
