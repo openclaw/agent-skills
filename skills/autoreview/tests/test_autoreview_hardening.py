@@ -7250,6 +7250,10 @@ else:
                 self.assertTrue(
                     os.path.samefile(source_auth, runtime_home / "auth.json")
                 )
+                # A hard link would make Codex refuse every later login for
+                # the source home if the runtime home outlived its run.
+                self.assertTrue((runtime_home / "auth.json").is_symlink())
+                self.assertEqual(source_auth.stat().st_nlink, 1)
                 self.assertFalse((runtime_home / "config.toml").exists())
                 self.assertIn(
                     'cli_auth_credentials_store="file"',
@@ -7267,6 +7271,44 @@ else:
                     json.loads(source_auth.read_text(encoding="utf-8"))["token"],
                     "test-auth-token",
                 )
+            finally:
+                os.environ.clear()
+                os.environ.update(old)
+
+    def test_codex_runtime_home_never_hard_links_auth_without_symlinks(
+        self,
+    ) -> None:
+        old = os.environ.copy()
+        with tempfile.TemporaryDirectory() as tempdir:
+            root = Path(tempdir)
+            repo = init_repo(root)
+            source_home = root / "host-home" / ".codex"
+            runtime_home = root / "runtime" / "codex-home"
+            source_home.mkdir(parents=True)
+            source_auth = source_home / "auth.json"
+            source_auth.write_text(
+                '{"token":"test-token-placeholder"}',
+                encoding="utf-8",
+            )
+            try:
+                os.environ["CODEX_HOME"] = str(source_home)
+                with (
+                    mock.patch.object(
+                        Path,
+                        "symlink_to",
+                        side_effect=OSError("blocked"),
+                    ),
+                    self.assertRaisesRegex(
+                        SystemExit,
+                        "unable to isolate Codex file authentication",
+                    ),
+                ):
+                    self.helper["prepare_codex_runtime_auth"](
+                        repo,
+                        runtime_home,
+                    )
+                self.assertFalse((runtime_home / "auth.json").exists())
+                self.assertEqual(source_auth.stat().st_nlink, 1)
             finally:
                 os.environ.clear()
                 os.environ.update(old)
