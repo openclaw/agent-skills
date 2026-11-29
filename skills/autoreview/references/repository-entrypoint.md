@@ -14,7 +14,7 @@ description: Structured code review through the shared OpenClaw agent-skills ins
   run `python3 scripts/install-skills autoreview` from checkout.
 - Windows: use `python`. Symlinks unavailable: `--mode copy` available.
 
-- Run shared `scripts/autoreview` helper with Python from reviewed repository;
+- Run shared `scripts/autoreview` helper as an executable from reviewed repository;
   preserve working directory. Follow repository review requirements + canonical skill.
 - Codex CLI unavailable: follow the canonical skill's Copilot subagent route,
   preferring an accessible Codex model or a comparable model. Preserve repository

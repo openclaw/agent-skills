@@ -28,7 +28,7 @@ unavailable, see [Copilot subagent review](#copilot-subagent-review).
 
 ```bash
 AUTOREVIEW="$HOME/.agents/skills/autoreview/scripts/autoreview"
-python3 "$AUTOREVIEW" --mode local
+"$AUTOREVIEW" --mode local
 ```
 
 Install from the canonical checkout: `python3 scripts/install-skills autoreview`.
@@ -37,7 +37,7 @@ The default links to this source. Honor custom `--target` paths; here use
 See `--help` for flags/env overrides. Keep `codex exec`: native `codex review`
 cannot combine explicit Git targets and custom instructions.
 
-`python3 "$AUTOREVIEW" --version` prints `autoreview source-sha256:<64 hex digits>`
+`"$AUTOREVIEW" --version` prints `autoreview source-sha256:<64 hex digits>`
 for the executing helper's bytes, including copy-mode installations. It exits
 without Git, configuration, engine probes or report writes. This identifies the
 helper content, not a release, the complete skill or an attestation.
@@ -68,7 +68,7 @@ For a complete PR candidate including dirty rewrites, pin the merge base:
 ```bash
 pr_base=$(gh pr view --json baseRefName --jq .baseRefName)
 merge_base=$(git merge-base HEAD "origin/$pr_base")
-python3 "$AUTOREVIEW" --mode local --base "$merge_base"
+"$AUTOREVIEW" --mode local --base "$merge_base"
 ```
 
 An explicit local base with zero selected changes still runs the reviewer, like
