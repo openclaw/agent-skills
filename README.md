@@ -93,27 +93,22 @@ run inside CommonJS projects without installing dependencies.
 
 ## Codex And Claude
 
-For Codex, symlink this repo into `~/.codex/skills`:
+From this checkout, install selected skills into the target directory:
 
 ```sh
-mkdir -p ~/.codex/skills
-ln -sfn "$(pwd)/skills" ~/.codex/skills/agent-skills
+python3 scripts/install-skills --target ~/.codex/skills autoreview crabbox
 ```
 
-For Claude Code, symlink this repo into `~/.claude/skills`:
+For Claude Code:
 
 ```sh
-mkdir -p ~/.claude
-ln -sfn "$(pwd)/skills" ~/.claude/skills
+python3 scripts/install-skills --target ~/.claude/skills autoreview crabbox
 ```
 
-If `~/.claude/skills` already points at another shared skills folder, add
-symlinks inside that folder instead:
-
-```sh
-ln -sfn "$(pwd)/skills/autoreview" /path/to/shared-skills/autoreview
-ln -sfn "$(pwd)/skills/crabbox" /path/to/shared-skills/crabbox
-```
+The installer adds one link per selected skill. It preserves an existing target
+directory or directory symlink and skips existing skill entries. Review skipped
+entries before choosing an explicit replacement; see [upgrade and rollback](docs/RELEASING.md#upgrade-and-rollback).
+Use `--dry-run` to preview an installation without changing the target.
 
 Recommended one-liner for repo `AGENTS.md` files:
 
