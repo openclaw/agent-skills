@@ -5,6 +5,7 @@ from __future__ import annotations
 import argparse
 import shutil
 import sys
+from collections.abc import Iterable
 from pathlib import Path
 
 
@@ -38,9 +39,21 @@ def parse_args(argv: list[str]) -> argparse.Namespace:
 
 def same_real_path(left: Path, right: Path) -> bool:
     try:
-        return left.resolve(strict=True) == right.resolve(strict=True)
+        return left.samefile(right)
     except FileNotFoundError:
         return False
+
+
+def path_identity(path: Path) -> tuple[int, int] | None:
+    try:
+        info = path.lstat()
+    except FileNotFoundError:
+        return None
+    return info.st_dev, info.st_ino
+
+
+def path_identities(paths: Iterable[Path]) -> set[tuple[int, int]]:
+    return {identity for path in paths if (identity := path_identity(path)) is not None}
 
 
 def remove_path(path: Path) -> None:
@@ -75,6 +88,9 @@ def main(argv: list[str] | None = None) -> int:
 
     target_root = Path(args.target).expanduser().absolute()
     sources = [skills_root.resolve(), *(skills_root.joinpath(name).resolve() for name in available)]
+    # Resolved paths can still have different spellings on case-insensitive filesystems.
+    source_ids = path_identities(sources)
+    source_ancestor_ids = path_identities({parent for source in sources for parent in source.parents})
     for name in selected:
         source = skills_root / name
         target = target_root / name
@@ -82,7 +98,9 @@ def main(argv: list[str] | None = None) -> int:
             continue
         # Resolve the parent, not the entry: --force replaces a symlink itself.
         entry = target.parent.resolve() / target.name
-        if any(entry.is_relative_to(path) or path.is_relative_to(entry) for path in sources):
+        entry_id = path_identity(entry)
+        if (entry_id in source_ids or entry_id in source_ancestor_ids
+                or not source_ids.isdisjoint(path_identities(entry.parents))):
             print(f"target overlaps source, refusing: {target}", file=sys.stderr)
             return 1
 
