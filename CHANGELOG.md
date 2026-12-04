@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Preserve skill sources during forced installs through case-insensitive path aliases, including nested and containing destinations. Thanks @dcaayushd. (#418)
+
 - Document per-skill Codex and Claude installations with the native installer, preserving existing skill directories and skipping existing entries.
 
 - Omit delivered filenames from Beam snapshots. File placeholders show the size when available.
