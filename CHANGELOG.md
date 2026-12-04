@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Preserve Codex failure messages from structured stdout when stderr also contains warnings. Thanks @saariuslystoned and @coygeek. (#403, #404)
+
 - Preserve skill sources during forced installs through case-insensitive path aliases, including nested and containing destinations. Thanks @dcaayushd. (#418)
 
 - Document per-skill Codex and Claude installations with the native installer, preserving existing skill directories and skipping existing entries.
