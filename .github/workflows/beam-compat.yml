@@ -39,7 +39,7 @@ jobs:
           cache-dependency-path: native/go.sum
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
-          node-version: '26.13.1'
+          node-version: '26.14.0'
       - name: Check installed skill against the native CLI and released sender
         run: |
           mkdir "$RUNNER_TEMP/beam-bin"
