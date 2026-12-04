@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- Update validation and release checks to Node.js 26.14.0 and native sandbox checks to Codex CLI 0.174.0, retaining the Python 3.10 installed-helper floor.
+
+- Execute Autoreview entrypoints directly in POSIX examples so compatible wrappers work; retain explicit Windows launch instructions. Thanks @finn-atlas. (#414)
+
+- Preserve Codex failure messages from structured stdout when stderr also contains warnings. Thanks @saariuslystoned and @coygeek. (#403, #404)
+
 - Preserve skill sources during forced installs through case-insensitive path aliases, including nested and containing destinations. Thanks @dcaayushd. (#418)
 
 - Document per-skill Codex and Claude installations with the native installer, preserving existing skill directories and skipping existing entries.

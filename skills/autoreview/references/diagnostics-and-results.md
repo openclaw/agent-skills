@@ -91,6 +91,8 @@ Read for output-path edge cases, machine status, usage accounting, local stage o
   terminal responses; rejected or missing identities are not recorded. Other
   engines' status fields are unchanged.
 - Bounded display-safe stderr diagnostics + command-auth suppression stay enabled.
+- Codex failures include structured stdout error messages alongside stderr warnings;
+  command-auth and recognized authentication failures still suppress raw diagnostics.
 - Use a fresh status path for real reviews: after argument/path validation, remove
   old status before target selection.
 - Dry runs validate output paths but do not create, replace, or remove output files.

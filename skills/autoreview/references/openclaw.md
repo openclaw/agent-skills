@@ -14,7 +14,7 @@ permissions. Image review remains Codex-only.
 On an authenticated host, run the canonical helper directly:
 
 ```sh
-python3 "$AUTOREVIEW" --mode branch --base "$BASE" --engine openclaw
+"$AUTOREVIEW" --mode branch --base "$BASE" --engine openclaw
 ```
 
 Supply only the target and explicitly requested overrides. Canonical options and
@@ -76,7 +76,7 @@ bind response ownership; they do not grant authority or attest reviewer isolatio
 Start the installed canonical helper inside the current invocation's sandbox:
 
 ```sh
-python3 "$AUTOREVIEW" --mode branch --base "$BASE" \
+"$AUTOREVIEW" --mode branch --base "$BASE" \
   --engine openclaw --native-handoff "$PRIVATE/handoff" \
   --json-output "$PRIVATE/report.json" \
   --status-output "$PRIVATE/status.json"
@@ -162,7 +162,7 @@ Write the bounded response to the sibling spool named
 `handoff.RUN_ID.N.response.json`, then commit it with the same installed helper:
 
 ```sh
-python3 "$AUTOREVIEW" --native-submit "$PRIVATE/handoff" "$RESPONSE_SPOOL"
+"$AUTOREVIEW" --native-submit "$PRIVATE/handoff" "$RESPONSE_SPOOL"
 ```
 
 Submission exclusively claims the pass, atomically publishes the complete result
