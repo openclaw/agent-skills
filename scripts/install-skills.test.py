@@ -40,6 +40,12 @@ class InstallSkillsTest(unittest.TestCase):
             text=True,
         )
 
+    def case_alias(self, path: Path) -> Path:
+        alias = path.with_name(path.name.upper())
+        if not alias.is_dir() or not alias.samefile(path):
+            self.skipTest("temporary filesystem is case-sensitive")
+        return alias
+
     def test_force_skips_target_that_is_source(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             repo = self.make_repo(Path(tmp))
@@ -51,6 +57,50 @@ class InstallSkillsTest(unittest.TestCase):
             self.assertIn("target is source, skipping", result.stderr)
             self.assertEqual(result.stdout, "")
             self.assertTrue((repo / "skills" / "sample" / "SKILL.md").exists())
+
+    def test_force_skips_source_through_case_alias(self) -> None:
+        for options in ((), ("--dry-run",)):
+            with self.subTest(options=options), tempfile.TemporaryDirectory() as tmp:
+                repo = self.make_repo(Path(tmp))
+                source = repo / "skills" / "sample"
+                original = self.file_bytes(source)
+                alias = self.case_alias(source.parent)
+
+                result = self.run_installer(repo, "--target", str(alias), "--force", *options, "sample")
+
+                self.assertFalse(source.is_symlink())
+                self.assertEqual(self.file_bytes(source), original)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertIn("target is source, skipping", result.stderr)
+                self.assertEqual(result.stdout, "")
+
+    def test_force_rejects_nested_target_through_case_alias(self) -> None:
+        for options in ((), ("--dry-run",)):
+            with self.subTest(options=options), tempfile.TemporaryDirectory() as tmp:
+                repo = self.make_repo(Path(tmp))
+                source = repo / "skills" / "sample"
+                target = self.case_alias(source.parent) / source.name / "installed"
+
+                result = self.run_installer(repo, "--target", str(target), "--force", *options, "sample")
+
+                self.assertFalse(target.exists())
+                self.assertEqual(result.returncode, 1, result.stderr)
+                self.assertIn("overlaps source", result.stderr)
+
+    def test_force_rejects_target_containing_source_through_case_alias(self) -> None:
+        for options in ((), ("--dry-run",)):
+            with self.subTest(options=options), tempfile.TemporaryDirectory() as tmp:
+                root = Path(tmp) / "install-root"
+                repo = self.make_repo(root, ("alpha", "repo"))
+                original = self.file_bytes(repo)
+                alias = self.case_alias(root)
+
+                result = self.run_installer(repo, "--target", str(alias), "--force", *options)
+
+                self.assertFalse(os.path.lexists(root / "alpha"))
+                self.assertEqual(self.file_bytes(repo), original)
+                self.assertEqual(result.returncode, 1, result.stderr)
+                self.assertIn("overlaps source", result.stderr)
 
     def test_force_copy_replaces_existing_symlink(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
