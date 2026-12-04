@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Execute Autoreview entrypoints directly in POSIX examples so compatible wrappers work; retain explicit Windows launch instructions. Thanks @finn-atlas. (#414)
+
 - Preserve Codex failure messages from structured stdout when stderr also contains warnings. Thanks @saariuslystoned and @coygeek. (#403, #404)
 
 - Preserve skill sources during forced installs through case-insensitive path aliases, including nested and containing destinations. Thanks @dcaayushd. (#418)
