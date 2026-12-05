@@ -2,28 +2,22 @@
 
 ## Unreleased
 
-- Update validation and release checks to Node.js 26.14.0 and native sandbox checks to Codex CLI 0.174.0, retaining the Python 3.10 installed-helper floor.
+## 0.8.0 - 2026-12-05
 
-- Execute Autoreview entrypoints directly in POSIX examples so compatible wrappers work; retain explicit Windows launch instructions. Thanks @finn-atlas. (#414)
-
-- Preserve Codex failure messages from structured stdout when stderr also contains warnings. Thanks @saariuslystoned and @coygeek. (#403, #404)
-
-- Preserve skill sources during forced installs through case-insensitive path aliases, including nested and containing destinations. Thanks @dcaayushd. (#418)
-
-- Document per-skill Codex and Claude installations with the native installer, preserving existing skill directories and skipping existing entries.
+**Highlights:** Keep filenames out of Beam snapshots, preserve Autoreview failure diagnostics and skill sources, and strengthen sandbox security checks.
 
 - Omit delivered filenames from Beam snapshots. File placeholders show the size when available.
-
-- Reduce Autoreview prompt framing overhead without dropping evidence or changing review limits. Preserve exact prompt bytes across text input and Amp files, avoid growth in raw or JSON-encoded requests, and prefer complete plans within the requested pass count.
-
-- Fail Linux Codex preflight when the selected installation cannot re-execute inside the read-only tool sandbox, preventing a review with broken tool access without broadening filesystem permissions. Thanks @vrknetha. (#395)
-
-- Update the development YAML parser to PyYAML 6.0.4 while preserving the Python 3.10 installed-helper floor.
-
 - Run existing Beam publishing commands and hooks through a compatible installed native Beam executable, preserving their source IDs, receipts and journal.
-
-- Reject unsupported `none` and `minimal` reasoning efforts for explicitly selected GPT-6.2 Sol/Astra before preparing review evidence; keep the default model and access-only retry policy unchanged. Thanks @coygeek. (#396)
+- Preserve Codex failure messages from structured stdout when stderr also contains warnings. Thanks @saariuslystoned and @coygeek. (#403, #404)
+- Preserve skill sources during forced installs through case-insensitive path aliases, including nested and containing destinations. Thanks @dcaayushd. (#418)
+- Fail Linux Codex preflight when the selected installation cannot re-execute inside the read-only tool sandbox, preventing a review with broken tool access without broadening filesystem permissions. Thanks @vrknetha. (#395)
+- Reduce Autoreview prompt framing overhead without dropping evidence or changing review limits. Preserve exact prompt bytes across text input and Amp files, avoid growth in raw or JSON-encoded requests, and prefer complete plans within the requested pass count.
 - Accept ordinary-path findings with shape-valid extra source attribution by clearing that attribution, while retaining strict mixed-source provenance validation and the raw provider report. Thanks @kesslerio. (#377, #387)
+- Reject unsupported `none` and `minimal` reasoning efforts for explicitly selected GPT-6.2 Sol/Astra before preparing review evidence; keep the default model and access-only retry policy unchanged. Thanks @coygeek. (#396)
+- Document per-skill Codex and Claude installations with the native installer, preserving existing skill directories and skipping existing entries.
+- Execute Autoreview entrypoints directly in POSIX examples so compatible wrappers work; retain explicit Windows launch instructions. Thanks @finn-atlas. (#414)
+- Update validation and release checks to Node.js 26.14.0 and native sandbox checks to Codex CLI 0.174.0, retaining the Python 3.10 installed-helper floor.
+- Update the development YAML parser to PyYAML 6.0.4 while preserving the Python 3.10 installed-helper floor.
 
 ## 0.7.0 - 2026-11-15
 
