@@ -5688,18 +5688,15 @@ def prepare_codex_runtime_auth(
         return False
     runtime_codex_home.mkdir(parents=True, exist_ok=True)
     runtime_auth = runtime_codex_home / "auth.json"
-    # Codex refreshes file auth in place. A filesystem link preserves those
-    # native writes without a copy-back race against another Codex process.
+    # Codex resolves symlinks before atomically replacing credentials, but
+    # refuses hard-linked files. Keep native refreshes on the operator's file.
     try:
-        os.link(source_auth, runtime_auth)
-    except OSError:
-        try:
-            runtime_auth.symlink_to(source_auth)
-        except OSError as exc:
-            raise SystemExit(
-                "unable to isolate Codex file authentication without "
-                "discarding refreshed credentials"
-            ) from exc
+        runtime_auth.symlink_to(source_auth.resolve(strict=True))
+    except OSError as exc:
+        raise SystemExit(
+            "unable to isolate Codex file authentication without "
+            "discarding refreshed credentials"
+        ) from exc
     return True
 
 
