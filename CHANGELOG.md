@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Preserve Codex sign-ins and token refreshes during file-auth reviews by using a runtime symlink instead of a hard link; stop safely when symlinks are unavailable. Thanks @coygeek and @Kaspnov. (#408, #415)
+
 ## 0.8.0 - 2026-12-05
 
 **Highlights:** Keep filenames out of Beam snapshots, preserve Autoreview failure diagnostics and skill sources, and strengthen sandbox security checks.

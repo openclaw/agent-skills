@@ -64,6 +64,14 @@ See [GPT-6.1 Sol](https://developers.openai.com/api/docs/models/gpt-6.1-sol),
 and [Codex reasoning modes](https://learn.chatgpt.com/docs/models#know-when-to-use-max-or-ultra).
 
 Default: ChatGPT subscription; preserve only user authentication settings.
+File authentication requires permission to create a symlink in the private
+runtime home (on Windows, enable Developer Mode or grant symlink permission).
+The link lets Codex atomically save sign-ins and refreshed credentials to the
+operator's original file. If creating it fails, review stops; hard links and
+credential copies cannot preserve that behavior. Keyring and `auto` stores keep
+their existing behavior. This does not remove hard links left by older interrupted
+reviews; remove only the stale review's runtime directory after verifying it is
+no longer in use.
 Live authentication failure → stop attempt fast; retry pass once on operator's
 validated configured named command-auth route, including context + catalogue.
 Definite credential failure → immediate stop; generic auth failure → stop after
