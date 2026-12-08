@@ -69,6 +69,9 @@ if invocations := os.environ.get("AUTOREVIEW_FAKE_CODEX_INVOCATIONS"):
             "XDG_STATE_HOME",
             "CODEX_HOME",
             "PATH",
+            "TMPDIR",
+            "TMP",
+            "TEMP",
         )
     }
     with open(invocations, "a", encoding="utf-8") as file:
@@ -6856,20 +6859,41 @@ time.sleep(60)
             with self.assertRaisesRegex(SystemExit, "malformed proxy"):
                 self.helper["safe_engine_env"](repo, engine="codex")
 
-    def test_safe_temp_root_rejects_reviewed_repo_parent(self) -> None:
+    def test_safe_temp_root_keeps_workspace_scratch_out_of_review_staging(self) -> None:
         with tempfile.TemporaryDirectory() as tempdir:
-            repo = init_repo(Path(tempdir))
-            hostile_temp = repo / "tmp"
-            hostile_temp.mkdir()
-
-            with mock.patch.object(
-                tempfile,
-                "gettempdir",
-                return_value=str(hostile_temp),
-            ), self.assertRaisesRegex(
-                SystemExit,
-                "temporary directory must be outside",
-            ):
+            outer = Path(tempdir)
+            repo = init_repo(outer)
+            home = outer / "home"
+            home.mkdir()
+            scratch = repo / "tmp"
+            scratch.mkdir()
+            with mock.patch.object(tempfile, "gettempdir", return_value=str(scratch)), \
+                    mock.patch.object(Path, "home", return_value=home):
+                root = self.helper["safe_temp_root"](repo)
+                self.assertFalse(root.is_relative_to(repo))
+                if os.name == "posix":
+                    self.assertEqual(stat.S_IMODE(root.stat().st_mode), 0o700)
+            with mock.patch.object(tempfile, "gettempdir", return_value=str(scratch)), \
+                    mock.patch.object(Path, "home", return_value=repo), \
+                    self.assertRaisesRegex(SystemExit, "temporary directory must be outside"):
+                self.helper["safe_temp_root"](repo)
+            if os.name == "posix":
+                root.chmod(0o755)
+                with mock.patch.object(tempfile, "gettempdir", return_value=str(scratch)), \
+                        mock.patch.object(Path, "home", return_value=home), \
+                        self.assertRaisesRegex(SystemExit, "private and user-owned"):
+                    self.helper["safe_temp_root"](repo)
+                root.chmod(0o700)
+                with mock.patch.object(tempfile, "gettempdir", return_value=str(scratch)), \
+                        mock.patch.object(Path, "home", return_value=home), \
+                        mock.patch.object(os, "getuid", return_value=root.stat().st_uid + 1), \
+                        self.assertRaisesRegex(SystemExit, "private and user-owned"):
+                    self.helper["safe_temp_root"](repo)
+            root.rmdir()
+            root.symlink_to(scratch, target_is_directory=True)
+            with mock.patch.object(tempfile, "gettempdir", return_value=str(scratch)), \
+                    mock.patch.object(Path, "home", return_value=home), \
+                    self.assertRaisesRegex(SystemExit, "temporary directory must be outside"):
                 self.helper["safe_temp_root"](repo)
 
     @unittest.skipIf(os.name == "nt", "POSIX Testbox temp-root behavior")
@@ -8593,82 +8617,123 @@ os.execv(target, [str(target), *sys.argv[1:]])
                 root / "codex",
                 fake_codex_script(),
             )
-            env = {**os.environ, "CODEX_HOME": str(root)}
+            invocations = root / "codex-invocations.jsonl"
+            env = {**os.environ, "CODEX_HOME": str(root),
+                   "AUTOREVIEW_FAKE_CODEX_INVOCATIONS": str(invocations)}
 
-            result = subprocess.run(
-                [
-                    sys.executable,
-                    str(SCRIPT),
-                    "--mode",
-                    "local",
-                    "--engine",
-                    "codex",
-                    "--codex-bin",
-                    str(codex_bin),
-                    "--dry-run",
-                ],
-                cwd=repo,
-                env=env,
-                text=True,
-                capture_output=True,
-                check=False,
-            )
+            for inherited in ({"TMPDIR": str(root), "TMP": str(root / "tmp"),
+                               "TEMP": str(root / "temp")}, {}):
+                for key in ("TMPDIR", "TMP", "TEMP"):
+                    env.pop(key, None)
+                env.update(inherited)
+                result = subprocess.run(
+                    [
+                        sys.executable,
+                        str(SCRIPT),
+                        "--mode",
+                        "local",
+                        "--engine",
+                        "codex",
+                        "--codex-bin",
+                        str(codex_bin),
+                        "--dry-run",
+                    ],
+                    cwd=repo,
+                    env=env,
+                    text=True,
+                    capture_output=True,
+                    check=False,
+                )
 
-            self.assertEqual(result.returncode, 0, result.stderr)
-            self.assertIn("bundle: constructible", result.stdout)
-            self.assertIn("inputs: OK", result.stdout)
-            self.assertIn("prompt: OK", result.stdout)
-            self.assertIn("OK", result.stdout)
+                if not inherited and sys.platform == "darwin":
+                    self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+                    self.assertIn("outside shared scratch", result.stdout)
+                    self.assertFalse(invocations.exists())
+                    continue
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertIn("bundle: constructible", result.stdout)
+                self.assertIn("inputs: OK", result.stdout)
+                self.assertIn("prompt: OK", result.stdout)
+                self.assertIn("OK", result.stdout)
+                probes = [json.loads(line) for line in invocations.read_text().splitlines()]
+                self.assertTrue(probes)
+                for probe in probes:
+                    for key in ("TMPDIR", "TMP", "TEMP"):
+                        self.assertEqual(probe["env"][key], inherited.get(key))
+                invocations.unlink()
 
     @unittest.skipIf(os.name == "nt", "the fake executable is POSIX-only")
-    def test_dry_run_flag_rejects_temporary_root_inside_repo(self) -> None:
+    def test_dry_run_flag_uses_external_staging_and_rejects_unsafe_fallback(self) -> None:
         with tempfile.TemporaryDirectory() as tempdir:
             root = Path(tempdir)
             repo = init_repo(root)
             source = repo / "source.txt"
             source.write_text("staged\n", encoding="utf-8")
             git(repo, "add", "source.txt")
-            codex_bin = write_executable(
-                root / "codex",
-                fake_codex_script(),
-            )
-            env = os.environ.copy()
+            codex_bin = write_executable(root / "codex", fake_codex_script())
+            home = root / "home"
+            home.mkdir()
+            invocations = root / "codex-invocations.jsonl"
             repo_temp = repo / "tmp"
             repo_temp.mkdir()
-            env.update(
-                {
-                    "TMPDIR": str(repo_temp),
-                    "TEMP": str(repo_temp),
-                    "TMP": str(repo_temp),
-                }
-            )
+            env = {
+                **os.environ,
+                "HOME": str(home), "USERPROFILE": str(home), "CODEX_HOME": str(home),
+                "AUTOREVIEW_FAKE_CODEX_INVOCATIONS": str(invocations),
+                "TMPDIR": str(repo_temp), "TEMP": str(repo_temp), "TMP": str(repo_temp),
+            }
 
-            result = subprocess.run(
-                [
-                    sys.executable,
-                    str(SCRIPT),
-                    "--mode",
-                    "local",
-                    "--engine",
-                    "codex",
-                    "--codex-bin",
-                    str(codex_bin),
-                    "--dry-run",
-                ],
-                cwd=repo,
-                env=env,
-                text=True,
-                capture_output=True,
-                check=False,
-            )
+            def dry_run():
+                return subprocess.run(
+                    [sys.executable, str(SCRIPT), "--mode", "local", "--engine", "codex",
+                     "--codex-bin", str(codex_bin), "--dry-run"],
+                    cwd=repo, env=env, text=True, capture_output=True, check=False,
+                )
 
-            self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+            result = dry_run()
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
             self.assertIn("prompt: OK", result.stdout)
-            self.assertIn("must be outside the reviewed repository", result.stdout)
-            self.assertRegex(
-                result.stdout,
-                r"engine check: codex[^\n]* UNAVAILABLE",
-            )
+            self.assertRegex(result.stdout, r"engine check: codex[^\n]* OK\b")
+            fallback = home / ".autoreview-tmp"
+            probes = [json.loads(line) for line in invocations.read_text().splitlines()]
+            self.assertTrue(probes)
+            for probe in probes:
+                for key in ("TMPDIR", "TMP", "TEMP"):
+                    self.assertEqual(probe["env"][key], str(fallback))
+                for path in (Path(probe["cwd"]), Path(probe["env"]["HOME"])):
+                    self.assertTrue(path.is_relative_to(fallback))
+                    self.assertFalse(path.is_relative_to(repo))
+                    self.assertFalse(path.exists(), "probe staging must be cleaned up")
+            self.assertEqual(stat.S_IMODE(fallback.stat().st_mode), 0o700)
+            self.assertEqual(list(fallback.iterdir()), [])
+            self.assertEqual(list(repo_temp.iterdir()), [])
+            invocations.unlink()
+
+            for unsafe in ("permissions", "symlink", "repository"):
+                with self.subTest(unsafe=unsafe):
+                    if unsafe == "permissions":
+                        fallback.chmod(0o755)
+                    elif unsafe == "symlink":
+                        fallback.rmdir()
+                        target = root / "external-target"
+                        target.mkdir(mode=0o700)
+                        fallback.symlink_to(target, target_is_directory=True)
+                    else:
+                        env.update(HOME=str(repo), USERPROFILE=str(repo), CODEX_HOME=str(repo))
+                    result = dry_run()
+                    self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+                    self.assertRegex(result.stdout, r"engine check: codex[^\n]* UNAVAILABLE")
+                    self.assertFalse(invocations.exists(), "unsafe staging must not launch Codex")
+                    if unsafe == "permissions":
+                        self.assertIn(str(fallback), result.stdout)
+                        self.assertIn("0700", result.stdout)
+                        self.assertIn("its owner", result.stdout)
+                        self.assertEqual(stat.S_IMODE(fallback.stat().st_mode), 0o755)
+                    elif unsafe == "symlink":
+                        self.assertTrue(fallback.is_symlink())
+                    else:
+                        self.assertFalse((repo / ".autoreview-tmp").exists())
+                    self.assertEqual(list(repo_temp.iterdir()), [])
 
     def test_dry_run_flag_exits_nonzero_when_codex_no_tools(self) -> None:
         # run_codex() unconditionally refuses --no-tools; --dry-run must
