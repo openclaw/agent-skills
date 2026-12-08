@@ -214,6 +214,12 @@ an explicit maintainer decision; see [#240](https://github.com/openclaw/agent-sk
 
 ### Reviewer isolation
 
+When the inherited temporary root is inside the reviewed repository, the helper
+uses a private, user-owned `~/.autoreview-tmp` parent without changing the caller's
+temporary environment. Per-review children are removed on completion. The parent
+must remain outside the repository and cannot be a symlink. On POSIX, the helper
+also verifies current-user ownership and private permissions.
+
 On macOS, Codex preflight rejects shared `/tmp` and `/var/tmp` roots, including
 `/private` aliases. Unset shared `TMPDIR`/`TMP`/`TEMP` overrides to use the private
 temporary directory. Reviewer tools cannot access shared scratch or write there.

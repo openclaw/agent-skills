@@ -6856,20 +6856,36 @@ time.sleep(60)
             with self.assertRaisesRegex(SystemExit, "malformed proxy"):
                 self.helper["safe_engine_env"](repo, engine="codex")
 
-    def test_safe_temp_root_rejects_reviewed_repo_parent(self) -> None:
+    def test_safe_temp_root_keeps_workspace_scratch_out_of_review_staging(self) -> None:
         with tempfile.TemporaryDirectory() as tempdir:
-            repo = init_repo(Path(tempdir))
-            hostile_temp = repo / "tmp"
-            hostile_temp.mkdir()
-
-            with mock.patch.object(
-                tempfile,
-                "gettempdir",
-                return_value=str(hostile_temp),
-            ), self.assertRaisesRegex(
-                SystemExit,
-                "temporary directory must be outside",
-            ):
+            outer = Path(tempdir)
+            repo = init_repo(outer)
+            home = outer / "home"
+            home.mkdir()
+            scratch = repo / "tmp"
+            scratch.mkdir()
+            with mock.patch.object(tempfile, "gettempdir", return_value=str(scratch)), \
+                    mock.patch.object(Path, "home", return_value=home):
+                root = self.helper["safe_temp_root"](repo)
+                self.assertFalse(root.is_relative_to(repo))
+                if os.name == "posix":
+                    self.assertEqual(stat.S_IMODE(root.stat().st_mode), 0o700)
+            with mock.patch.object(tempfile, "gettempdir", return_value=str(scratch)), \
+                    mock.patch.object(Path, "home", return_value=repo), \
+                    self.assertRaisesRegex(SystemExit, "temporary directory must be outside"):
+                self.helper["safe_temp_root"](repo)
+            if os.name == "posix":
+                root.chmod(0o755)
+                with mock.patch.object(tempfile, "gettempdir", return_value=str(scratch)), \
+                        mock.patch.object(Path, "home", return_value=home), \
+                        self.assertRaisesRegex(SystemExit, "private and user-owned"):
+                    self.helper["safe_temp_root"](repo)
+                root.chmod(0o700)
+            root.rmdir()
+            root.symlink_to(scratch, target_is_directory=True)
+            with mock.patch.object(tempfile, "gettempdir", return_value=str(scratch)), \
+                    mock.patch.object(Path, "home", return_value=home), \
+                    self.assertRaisesRegex(SystemExit, "temporary directory must be outside"):
                 self.helper["safe_temp_root"](repo)
 
     @unittest.skipIf(os.name == "nt", "POSIX Testbox temp-root behavior")
