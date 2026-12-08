@@ -1246,6 +1246,9 @@ def safe_engine_env(
                 env[key] = normalized
     env.update(codex_tool_git_env())
     env.update(extra or {})
+    if is_within(Path(tempfile.gettempdir()).resolve(), repo.resolve()):
+        temp_root = str(safe_temp_root(repo, engine=engine))
+        env.update({key: temp_root for key in ("TMPDIR", "TMP", "TEMP")})
     if engine == "claude":
         env["CLAUDE_CODE_DISABLE_AUTO_MEMORY"] = "1"
     return env

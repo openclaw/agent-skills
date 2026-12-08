@@ -69,6 +69,9 @@ if invocations := os.environ.get("AUTOREVIEW_FAKE_CODEX_INVOCATIONS"):
             "XDG_STATE_HOME",
             "CODEX_HOME",
             "PATH",
+            "TMPDIR",
+            "TMP",
+            "TEMP",
         )
     }
     with open(invocations, "a", encoding="utf-8") as file:
@@ -8614,32 +8617,50 @@ os.execv(target, [str(target), *sys.argv[1:]])
                 root / "codex",
                 fake_codex_script(),
             )
-            env = {**os.environ, "CODEX_HOME": str(root)}
+            invocations = root / "codex-invocations.jsonl"
+            env = {**os.environ, "CODEX_HOME": str(root),
+                   "AUTOREVIEW_FAKE_CODEX_INVOCATIONS": str(invocations)}
 
-            result = subprocess.run(
-                [
-                    sys.executable,
-                    str(SCRIPT),
-                    "--mode",
-                    "local",
-                    "--engine",
-                    "codex",
-                    "--codex-bin",
-                    str(codex_bin),
-                    "--dry-run",
-                ],
-                cwd=repo,
-                env=env,
-                text=True,
-                capture_output=True,
-                check=False,
-            )
+            for inherited in ({"TMPDIR": str(root), "TMP": str(root / "tmp"),
+                               "TEMP": str(root / "temp")}, {}):
+                for key in ("TMPDIR", "TMP", "TEMP"):
+                    env.pop(key, None)
+                env.update(inherited)
+                result = subprocess.run(
+                    [
+                        sys.executable,
+                        str(SCRIPT),
+                        "--mode",
+                        "local",
+                        "--engine",
+                        "codex",
+                        "--codex-bin",
+                        str(codex_bin),
+                        "--dry-run",
+                    ],
+                    cwd=repo,
+                    env=env,
+                    text=True,
+                    capture_output=True,
+                    check=False,
+                )
 
-            self.assertEqual(result.returncode, 0, result.stderr)
-            self.assertIn("bundle: constructible", result.stdout)
-            self.assertIn("inputs: OK", result.stdout)
-            self.assertIn("prompt: OK", result.stdout)
-            self.assertIn("OK", result.stdout)
+                if not inherited and sys.platform == "darwin":
+                    self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+                    self.assertIn("outside shared scratch", result.stdout)
+                    self.assertFalse(invocations.exists())
+                    continue
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertIn("bundle: constructible", result.stdout)
+                self.assertIn("inputs: OK", result.stdout)
+                self.assertIn("prompt: OK", result.stdout)
+                self.assertIn("OK", result.stdout)
+                probes = [json.loads(line) for line in invocations.read_text().splitlines()]
+                self.assertTrue(probes)
+                for probe in probes:
+                    for key in ("TMPDIR", "TMP", "TEMP"):
+                        self.assertEqual(probe["env"][key], inherited.get(key))
+                invocations.unlink()
 
     @unittest.skipIf(os.name == "nt", "the fake executable is POSIX-only")
     def test_dry_run_flag_uses_external_staging_and_rejects_unsafe_fallback(self) -> None:
@@ -8677,6 +8698,8 @@ os.execv(target, [str(target), *sys.argv[1:]])
             probes = [json.loads(line) for line in invocations.read_text().splitlines()]
             self.assertTrue(probes)
             for probe in probes:
+                for key in ("TMPDIR", "TMP", "TEMP"):
+                    self.assertEqual(probe["env"][key], str(fallback))
                 for path in (Path(probe["cwd"]), Path(probe["env"]["HOME"])):
                     self.assertTrue(path.is_relative_to(fallback))
                     self.assertFalse(path.is_relative_to(repo))
