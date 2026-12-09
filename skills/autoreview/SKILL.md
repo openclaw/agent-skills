@@ -244,6 +244,10 @@ are partitioned; by default every change is reviewed against every evidence batc
 instructions and required context must fit per pass, or preparation fails.
 Each pass must finish its own assessment; a failed pass never yields partial clean.
 
+Capture still buffers complete inputs and prepared passes. See the development
+[memory contract and measurement](references/capture-memory.md) for the scoped
+streaming follow-up; prompt limits do not bound process memory.
+
 For a large committed branch with distinct owner contracts, opt in to
 `--review-batches <repo-relative-manifest.json>`. The versioned operator allocation
 binds one complete frozen range, assigns whole changed-file units and whole source
