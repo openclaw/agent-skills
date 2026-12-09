@@ -4123,7 +4123,13 @@ time.sleep(60)
                    if not key.startswith("AUTOREVIEW_") or key == "AUTOREVIEW_GIT"}
             env.update({"HOME": str(root), "USERPROFILE": str(root), "CODEX_HOME": str(root),
                         "AUTOREVIEW_FAKE_RECORD": str(root / "record.json")})
-            for primary, fallback in (("gpt-6.1-sol", "gpt-6-sol"), ("gpt-6-sol", "gpt-6-luna"), ("gpt-5.6-sol", "gpt-5.6-terra")):
+            for primary, fallback, explicit in (
+                ("gpt-6.2-sol", "gpt-6.1-sol", False),
+                ("gpt-6.2-sol", None, True),
+                ("gpt-6.1-sol", "gpt-6-sol", True),
+                ("gpt-6-sol", "gpt-6-luna", True),
+                ("gpt-5.6-sol", "gpt-5.6-terra", True),
+            ):
                 # Even a schema-valid output file cannot override the failing child exit.
                 failure = (
                     'model = args[args.index("--model") + 1]\n'
@@ -4136,34 +4142,37 @@ time.sleep(60)
                     'print("fake codex ok")', failure + 'print("fake codex ok")',
                 ))
                 for disabled in (True, False):
-                    with self.subTest(primary=primary, disabled=disabled):
-                        outputs = root / f"{primary}-{disabled}"
+                    with self.subTest(primary=primary, disabled=disabled, explicit=explicit):
+                        retry = not disabled and fallback is not None
+                        outputs = root / f"{primary}-{disabled}-{explicit}"
                         outputs.mkdir()
                         invocations = outputs / "invocations.jsonl"
                         sidecar, report = outputs / "status.json", outputs / "result.json"
                         env["AUTOREVIEW_FAKE_CODEX_INVOCATIONS"] = str(invocations)
                         argv = [sys.executable, str(SCRIPT), "--mode", "local", "--engine", "codex",
-                                "--model", primary, "--no-web-search", "--codex-bin", str(executable),
+                                "--no-web-search", "--codex-bin", str(executable),
                                 "--status-output", str(sidecar), "--json-output", str(report)]
+                        if explicit:
+                            argv.extend(("--model", primary))
                         if disabled:
                             argv.append("--codex-no-fallback")
                         planned = subprocess.run(argv + ["--dry-run"], cwd=repo, env=env, text=True, capture_output=True, timeout=30)
                         self.assertEqual(planned.returncode, 0, planned.stdout + planned.stderr)
                         policy = "codex_fallback: disabled (model and authentication route)"
                         self.assertEqual(policy in planned.stdout, disabled)
-                        self.assertEqual(f"fallback_model: {fallback}" in planned.stdout, not disabled)
+                        self.assertEqual(f"fallback_model: {fallback}" in planned.stdout, retry)
                         self.assertFalse(report.exists())
                         result = subprocess.run(argv, cwd=repo, env=env, text=True, capture_output=True, timeout=30)
-                        self.assertEqual(result.returncode, 1 if disabled else 0, result.stdout + result.stderr)
+                        self.assertEqual(result.returncode, 0 if retry else 1, result.stdout + result.stderr)
                         self.assertEqual(policy in result.stdout, disabled)
-                        self.assertEqual(f"fallback_model: {fallback}" in result.stdout, not disabled)
+                        self.assertEqual(f"fallback_model: {fallback}" in result.stdout, retry)
                         attempts = [json.loads(line)["argv"] for line in invocations.read_text().splitlines()]
                         models = [args[args.index("--model") + 1] for args in attempts if "exec" in args]
-                        self.assertEqual(models, [primary] if disabled else [primary, fallback])
+                        self.assertEqual(models, [primary, fallback] if retry else [primary])
                         outcome = json.loads(sidecar.read_text())
-                        self.assertEqual(outcome["status"], "reviewer_unavailable" if disabled else "scoped-clean")
-                        self.assertEqual(outcome["report_produced"], not disabled)
-                        if disabled:
+                        self.assertEqual(outcome["status"], "scoped-clean" if retry else "reviewer_unavailable")
+                        self.assertEqual(outcome["report_produced"], retry)
+                        if not retry:
                             self.assertEqual(outcome["reason"], "engine_failed")
                             self.assertEqual(outcome["reviewer_exit_code"], 17)
                             self.assertFalse(outcome["timed_out"])
