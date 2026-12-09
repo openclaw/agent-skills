@@ -75,6 +75,7 @@ record = {"args": args, "override": override, "config_path": str(config_path),
           "unsafe_env_present": any(x in os.environ for x in ["NODE_OPTIONS", "NODE_PATH", "BUN_OPTIONS", "BASH_ENV"])}
 with open(os.environ["AUTOREVIEW_FAKE_CAPTURE"], "a") as f:
     f.write(json.dumps(record) + "\n")
+pathlib.Path(os.environ["AUTOREVIEW_FAKE_CAPTURE"]).with_suffix(".ready").touch()
 case = os.environ.get("AUTOREVIEW_FAKE_CASE", "clean")
 if case == "wait": signal.pause()
 report = {"findings": [], "overall_correctness": "patch is correct", "overall_explanation": "Complete review of supplied scope.", "overall_confidence": 0.9, "review_completion": "complete"}
@@ -178,13 +179,15 @@ if case == "exit-failure":
         for cancel in (False, True):
             with self.subTest(cancel=cancel):
                 self.capture.unlink(missing_ok=True)
+                ready = self.capture.with_suffix(".ready")
+                ready.unlink(missing_ok=True)
                 self.status.unlink(missing_ok=True)
                 self.start_direct(case="wait", timeout="8" if cancel else ".4")
                 if cancel:
                     deadline = time.monotonic() + 5
-                    while not self.capture.exists() and time.monotonic() < deadline:
+                    while not ready.exists() and time.monotonic() < deadline:
                         time.sleep(.01)
-                    self.assertTrue(self.capture.exists())
+                    self.assertTrue(ready.exists())
                     self.process.send_signal(signal.SIGTERM)
                 records, _ = self.finish_direct(143 if cancel else 1)
                 self.assertEqual(len(records), 1)
