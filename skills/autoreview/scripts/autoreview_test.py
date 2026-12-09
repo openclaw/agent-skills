@@ -1890,11 +1890,12 @@ class AutoreviewCompatibilityTests(unittest.TestCase):
         self.assertEqual(AUTOREVIEW.codex_speed_override(reviewer), 'service_tier="ultrafast"')
 
     def test_codex_no_fallback_preserves_primary_selection(self) -> None:
-        for model, fallback in (("gpt-6.2-sol", "gpt-6.1-sol"), ("gpt-6.1-sol", "gpt-6-sol"),
+        for model, fallback in (("gpt-6.2-sol", None), ("gpt-6.1-sol", "gpt-6-sol"),
                                 ("gpt-6-sol", "gpt-6-luna"), ("gpt-5.6-sol", "gpt-5.6-terra")):
             selections = (
                 (["--model", model], {}),
                 (["--model", "codex=" + model], {}),
+                ([], {"AUTOREVIEW_MODEL": model}),
                 ([], {"AUTOREVIEW_CODEX_MODEL": model}),
             )
             for model_args, env in selections:
@@ -1985,7 +1986,7 @@ class AutoreviewCompatibilityTests(unittest.TestCase):
                 reviewer = AUTOREVIEW.reviewer_args(AUTOREVIEW.parse_args())[0]
                 self.assertEqual(reviewer.model, model)
                 self.assertEqual(reviewer.thinking, effort)
-                self.assertEqual(reviewer.fallback_model, "gpt-6.1-sol" if model == "gpt-6.2-sol" else None)
+                self.assertIsNone(reviewer.fallback_model)
 
     def test_model_validation_uses_effective_cli_overrides(self) -> None:
         cases = (

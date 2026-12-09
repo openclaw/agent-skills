@@ -8420,7 +8420,7 @@ def reviewer_args(args: argparse.Namespace) -> list[argparse.Namespace]:
         )
     elif engine == "codex" and getattr(args, "codex_no_fallback", False):
         fallback_model = None
-    elif engine == "codex" and model == DEFAULT_MODEL_BY_ENGINE["codex"]:
+    elif engine == "codex" and model_override is None:
         fallback_model = DEFAULT_CODEX_ACCESS_FALLBACK_MODEL
     elif engine == "codex" and model == "gpt-6.1-sol":
         # Keep the shipped retry contract for explicitly selected GPT-6.1 Sol.

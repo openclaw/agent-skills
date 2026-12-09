@@ -10,7 +10,8 @@ it is not `--engine copilot`, does not inherit Codex CLI flags/defaults, and
 produces no helper-validated machine status or helper isolation guarantees.
 
 - Defaults + engine-selection policy: [SKILL.md](../SKILL.md#engines).
-- Explicit `gpt-6.2-sol`: same access-only `gpt-6.1-sol` retry.
+- Built-in default: access-only `gpt-6.1-sol` retry.
+  Explicit `gpt-6.2-sol`: no model retry.
   Explicit `gpt-6.1-sol`: access-only `gpt-6-sol` retry.
   Explicit `gpt-6-sol`: access-only `gpt-6-luna` retry.
 - Other explicit models, including Luna/Astra: no model fallback.

@@ -128,6 +128,8 @@ Codex 0.164.0 with a ChatGPT sign-in refuses 6.2 as `not supported when using Co
 a ChatGPT account`; that refusal also marks other models an account cannot use there.
 It retries GPT-6.1 Sol once only for account-access failure, including that refusal when
 no configured provider serves it, without chaining to GPT-6 Sol.
+An explicit GPT-6.2 Sol selection keeps its existing no-model-retry behavior;
+explicit GPT-6.1 Sol retains its access-only GPT-6 Sol retry.
 Network, rate-limit, capacity, and unsupported-effort errors do not trigger fallback.
 Use `--codex-no-fallback` when only the selected Codex model and authentication
 route are authorized. It disables helper model retries and configured-provider
