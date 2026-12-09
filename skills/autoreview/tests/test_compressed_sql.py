@@ -239,10 +239,24 @@ class CompressedSqlTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             repo, base = self.fixture(Path(tmp))
             namespace = self.helper['compressed_sql_diff'].__globals__
-            with mock.patch.object(namespace['tempfile'], 'gettempdir', return_value=str(repo)):
+            with mock.patch.object(namespace['tempfile'], 'gettempdir', return_value=str(repo)), \
+                    mock.patch.object(namespace['Path'], 'home', return_value=repo):
                 with self.assertRaisesRegex(SystemExit, 'outside the reviewed repository'):
                     self.helper['branch_bundle'](repo, base)
             self.assertFalse(list(repo.glob('autoreview-sql-*')))
+
+    def test_workspace_temp_uses_private_external_home_fallback(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            repo, base = self.fixture(Path(tmp))
+            home = Path(tmp) / 'home'
+            home.mkdir()
+            namespace = self.helper['compressed_sql_diff'].__globals__
+            with mock.patch.object(namespace['tempfile'], 'gettempdir', return_value=str(repo)), \
+                    mock.patch.object(namespace['Path'], 'home', return_value=home):
+                bundle = self.helper['branch_bundle'](repo, base)
+            self.assertIn('+SELECT 2;', bundle.text)
+            self.assertFalse(list(repo.glob('autoreview-sql-*')))
+            self.assertEqual(list((home / '.autoreview-tmp').iterdir()), [])
 
     def test_user_attributes_cannot_normalize_decoded_line_endings(self):
         with tempfile.TemporaryDirectory() as tmp:

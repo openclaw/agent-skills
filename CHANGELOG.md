@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Review bounded committed SQL gzip changes as decoded text with exact blob provenance, while retaining unsupported-mode and malformed-archive refusals. Thanks @r-wa. (#390)
 - Preserve Codex sign-ins and token refreshes during file-auth reviews by using a runtime symlink instead of a hard link; stop safely when symlinks are unavailable. Thanks @coygeek and @Kaspnov. (#408, #415)
 - Default Autoreview's Codex reviewer to GPT-6.2 Sol with a one-time GPT-6.1 Sol access retry; preserve explicitly selected models and permit the validated configured-provider retry for subscription model refusals. (#397)
 
