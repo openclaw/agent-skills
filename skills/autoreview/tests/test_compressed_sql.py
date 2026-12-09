@@ -4,9 +4,12 @@ import gzip
 import hashlib
 import os
 import runpy
+import re
+import subprocess
 import sys
 import tempfile
 import unittest
+import zlib
 from pathlib import Path
 from unittest import mock
 
@@ -84,6 +87,62 @@ class CompressedSqlTests(unittest.TestCase):
             with self.assertRaises(SystemExit):
                 self.helper['branch_bundle'](repo, base)
 
+    def test_object_store_bytes_must_match_the_advertised_blob(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            repo, base = self.fixture(Path(tmp))
+            oid = git(repo, 'rev-parse', 'HEAD:baseline.sql.gz').strip()
+            encoded = gzip.compress(b'SELECT tampered;\n')
+            object_path = Path(git(repo, 'rev-parse', '--git-path', f'objects/{oid[:2]}/{oid[2:]}').strip())
+            if not object_path.is_absolute():
+                object_path = repo / object_path
+            object_path.chmod(0o600)
+            object_path.write_bytes(zlib.compress(f'blob {len(encoded)}\0'.encode() + encoded))
+            with self.assertRaisesRegex(SystemExit, 'committed blob'):
+                self.helper['branch_bundle'](repo, base)
+
+    def test_projection_budget_stops_before_starting_a_diff(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            repo, base = self.fixture(Path(tmp))
+            namespace = self.helper['capture_compressed_sql'].__globals__
+            with mock.patch.object(namespace['time'], 'monotonic', side_effect=[0, 61]), \
+                    mock.patch.dict(namespace, {'compressed_sql_diff': mock.Mock(side_effect=AssertionError('late diff'))}):
+                with self.assertRaisesRegex(SystemExit, 'projection.*budget'):
+                    self.helper['capture_compressed_sql'](repo,
+                        git(repo, 'diff-tree', '-r', '--raw', '--no-abbrev', '-z', base, 'HEAD'),
+                        '-\t-\tbaseline.sql.gz\0', set())
+
+    def test_blob_reads_use_remaining_projection_deadline(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            repo, base = self.fixture(Path(tmp))
+            namespace = self.helper['capture_compressed_sql'].__globals__
+            original = namespace['git_bytes']
+            timeouts = []
+            def bounded_read(repo, *args, **kwargs):
+                if args[0] == 'cat-file':
+                    timeouts.append(kwargs.get('timeout_seconds'))
+                    self.assertGreater(kwargs.get('timeout_seconds', 0), 0)
+                    self.assertLessEqual(kwargs['timeout_seconds'], 60)
+                return original(repo, *args, **kwargs)
+            with mock.patch.dict(namespace, {'git_bytes': bounded_read}):
+                self.helper['branch_bundle'](repo, base)
+            self.assertEqual(len(timeouts), 4)
+
+    def test_blob_read_timeout_and_expired_second_read_fail_closed(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            repo, base = self.fixture(Path(tmp))
+            oid = git(repo, 'rev-parse', 'HEAD:baseline.sql.gz').strip()
+            namespace = self.helper['decode_compressed_sql'].__globals__
+            for expires in (False, True):
+                reader = mock.Mock(side_effect=(
+                    lambda *a, **k: subprocess.CompletedProcess([], 0, b'20')
+                ) if expires else subprocess.TimeoutExpired('git', 1))
+                with self.subTest(expires=expires), \
+                        mock.patch.dict(namespace, {'git_bytes': reader}), \
+                        mock.patch.object(namespace['time'], 'monotonic', side_effect=[1, 61]):
+                    with self.assertRaisesRegex(SystemExit, 'projection.*budget'):
+                        self.helper['decode_compressed_sql'](repo, oid, 100, 100, deadline=60)
+                self.assertEqual(reader.call_count, 1)
+
     def test_limits_apply_before_read_and_during_expansion_and_in_total(self):
         for limit, value in (('MAX_REVIEW_SQL_COMPRESSED_BYTES', 8),
                              ('MAX_REVIEW_SQL_BYTES', 8),
@@ -103,6 +162,20 @@ class CompressedSqlTests(unittest.TestCase):
             with mock.patch.dict(namespace, {'MAX_REVIEW_SQL_BYTES': 1024}):
                 with self.assertRaises(SystemExit):
                     self.helper['branch_bundle'](repo, base)
+
+    def test_line_limits_refuse_before_git_diff(self):
+        for limit, maximum, old, new in (
+            ('MAX_REVIEW_SQL_LINES', 2, b'x\nx\nx', b'y\n'),
+            ('MAX_REVIEW_SQL_TOTAL_LINES', 3, b'x\nx\n', b'y\ny\n'),
+        ):
+            with self.subTest(limit=limit), tempfile.TemporaryDirectory() as tmp:
+                repo, base = self.fixture(Path(tmp), old=old, new=new)
+                diff = mock.Mock(side_effect=AssertionError('started over-budget diff'))
+                with mock.patch.dict(self.helper['capture_compressed_sql'].__globals__,
+                                     {limit: maximum, 'compressed_sql_diff': diff}):
+                    with self.assertRaises(SystemExit):
+                        self.helper['branch_bundle'](repo, base)
+                diff.assert_not_called()
 
     def test_forced_text_attributes_do_not_hide_compressed_content(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -135,6 +208,39 @@ class CompressedSqlTests(unittest.TestCase):
                 with self.assertRaises(SystemExit):
                     self.helper['branch_bundle'](repo, base)
 
+    def test_credential_named_archives_are_blocked_before_decoding(self):
+        for path in ('db/credentials.sql.gz', 'db/api-key.sql.gz', 'tokens/store.sql.gz'):
+            with self.subTest(path=path), tempfile.TemporaryDirectory() as tmp:
+                repo, base = self.fixture(Path(tmp), path=path)
+                decoder = mock.Mock(side_effect=AssertionError('decoded credential archive'))
+                with mock.patch.dict(self.helper['branch_bundle'].__globals__, {'decode_compressed_sql': decoder}):
+                    with self.assertRaises(SystemExit):
+                        self.helper['branch_bundle'](repo, base)
+                decoder.assert_not_called()
+
+    def test_multibyte_hunk_label_does_not_break_valid_sql(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            prefix = ('INSERT ' + 'é' * 60 + '\n').encode() + b'\n' * 6
+            repo, base = self.fixture(Path(tmp), old=prefix + b'SELECT 1;\n', new=prefix + b'SELECT 2;\n')
+            bundle = self.helper['branch_bundle'](repo, base)
+            self.assertIn('-SELECT 1;', bundle.text)
+            self.assertIn('+SELECT 2;', bundle.text)
+
+    def test_truncated_tool_generated_hunk_label_is_ignored(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            repo, _ = self.fixture(Path(tmp))
+            native_run = subprocess.run
+            def truncated_label(*args, **kwargs):
+                result = native_run(*args, **kwargs)
+                if '--no-index' in args[0]:
+                    result.stdout = re.sub(rb'(^@@ [^\n]*? @@)[^\n]*',
+                                           lambda match: match[1] + b' INSERT \xc3',
+                                           result.stdout, flags=re.MULTILINE)
+                return result
+            with mock.patch.object(subprocess, 'run', side_effect=truncated_label):
+                patch = self.helper['compressed_sql_diff'](repo, b'SELECT 1;\n', b'SELECT 2;\n')
+            self.assertIn('+SELECT 2;', patch)
+
     def test_partitioned_sql_keeps_both_blob_bindings(self):
         with tempfile.TemporaryDirectory() as tmp:
             repo, base = self.fixture(Path(tmp), old=b'', new=b'SELECT 2;\n' * 500)
@@ -162,11 +268,12 @@ class CompressedSqlTests(unittest.TestCase):
             namespace = self.helper['decode_compressed_sql'].__globals__
             with mock.patch.dict(namespace, {
                 'MAX_REVIEW_SQL_COMPRESSED_BYTES': 1,
-                'git': mock.Mock(return_value='100\n'),
-                'git_bytes': mock.Mock(side_effect=AssertionError('read oversized blob')),
+                'git_bytes': mock.Mock(side_effect=lambda *args, **kwargs:
+                    subprocess.CompletedProcess([], 0, b'100\n')
+                    if args[2] == '-s' else self.fail('read oversized blob')),
             }):
                 with self.assertRaises(SystemExit):
-                    self.helper['decode_compressed_sql'](repo, oid, 100, 100)
+                    self.helper['decode_compressed_sql'](repo, oid, 100, 100, deadline=namespace['time'].monotonic() + 60)
 
     def test_symlink_type_change_refused(self):
         with tempfile.TemporaryDirectory() as tmp:

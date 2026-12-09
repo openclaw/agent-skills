@@ -124,7 +124,7 @@ TRACKED_SENSITIVE_NAME_PATTERNS = [
     re.compile(
         r"(^|/)(?:[^/]*[._-])?"
         r"(secret|secrets|credential|credentials|service[-_]?account|private[-_]?key|api[-_]?key|token|tokens)"
-        r"(?:[._-][^/]*)?\.(json|ya?ml|toml|ini|conf|config|txt|csv)$",
+        r"(?:[._-][^/]*)?\.(json|ya?ml|toml|ini|conf|config|txt|csv|sql\.gz)$",
         re.IGNORECASE,
     ),
 ]
@@ -162,6 +162,7 @@ TRACKED_TOKEN_CREDENTIAL_EXTENSIONS = {
     ".jwt",
     ".sqlite",
     ".sqlite3",
+    ".sql.gz",
     ".txt",
     ".toml",
     ".yaml",
@@ -172,6 +173,9 @@ MAX_REVIEW_SQL_COMPRESSED_BYTES = 20 * 1024 * 1024
 MAX_REVIEW_SQL_BYTES = 32 * 1024 * 1024
 MAX_REVIEW_SQL_TOTAL_BYTES = 100 * 1024 * 1024
 MAX_REVIEW_SQL_TOTAL_COMPRESSED_BYTES = 100 * 1024 * 1024
+MAX_REVIEW_SQL_LINES = 250_000
+MAX_REVIEW_SQL_TOTAL_LINES = 500_000
+MAX_REVIEW_SQL_PREPARATION_SECONDS = 60
 MAX_REVIEW_IMAGE_BYTES = 20 * 1024 * 1024
 MAX_REVIEW_IMAGE_TOTAL_BYTES = 100 * 1024 * 1024
 # Rebatch evidence before eager planning repeats nearly full context for tiny
@@ -2325,6 +2329,7 @@ def git_bytes(
     *args: str,
     check: bool = True,
     env: dict[str, str] | None = None,
+    timeout_seconds: float | None = None,
 ) -> subprocess.CompletedProcess[bytes]:
     line_ending_args = (
         git_line_ending_args(repo)
@@ -2347,6 +2352,7 @@ def git_bytes(
         stdout=subprocess.PIPE,
         stderr=subprocess.PIPE,
         env=child_env,
+        timeout=timeout_seconds,
     )
     if check and result.returncode != 0:
         detail = (result.stderr or result.stdout).decode(
@@ -2555,10 +2561,13 @@ def credential_source_path(path: Path) -> bool:
 def token_credential_store_path(normalized: str) -> bool:
     path = Path(normalized)
     parts = {part.lower() for part in path.parts}
+    compressed_sql = path.name.lower().endswith(".sql.gz")
+    stem = path.name[:-7].lower() if compressed_sql else path.stem.lower()
+    suffix = ".sql.gz" if compressed_sql else path.suffix.lower()
     return (
         bool(parts & {"token", "tokens"})
-        and path.stem.lower() in TRACKED_TOKEN_CREDENTIAL_STEMS
-        and path.suffix.lower() in TRACKED_TOKEN_CREDENTIAL_EXTENSIONS
+        and stem in TRACKED_TOKEN_CREDENTIAL_STEMS
+        and suffix in TRACKED_TOKEN_CREDENTIAL_EXTENSIONS
     )
 
 
@@ -2838,12 +2847,27 @@ def image_media_type(path: str, content: bytes) -> str | None:
 
 
 def decode_compressed_sql(
-    repo: Path, oid: str, remaining: int, encoded_remaining: int,
+    repo: Path, oid: str, remaining: int, encoded_remaining: int, *, deadline: float,
 ) -> tuple[bytes, bytes]:
-    encoded_size = int(git(repo, "cat-file", "-s", oid).strip())
+    def read_blob(*args: str) -> bytes:
+        remaining_seconds = deadline - time.monotonic()
+        if remaining_seconds <= 0:
+            raise SystemExit("compressed SQL projection exceeded its preparation budget")
+        try:
+            return git_bytes(repo, "cat-file", *args, oid,
+                             timeout_seconds=remaining_seconds).stdout
+        except subprocess.TimeoutExpired:
+            raise SystemExit("compressed SQL projection exceeded its preparation budget") from None
+
+    encoded_size = int(read_blob("-s").strip())
     if encoded_size > min(MAX_REVIEW_SQL_COMPRESSED_BYTES, encoded_remaining):
         raise SystemExit("compressed SQL exceeds the 20 MiB encoded or 100 MiB aggregate encoded limit")
-    encoded = git_bytes(repo, "cat-file", "blob", oid).stdout
+    encoded = read_blob("blob")
+    digest = hashlib.new("sha1" if len(oid) == 40 else "sha256")
+    digest.update(f"blob {len(encoded)}\0".encode("ascii"))
+    digest.update(encoded)
+    if digest.hexdigest() != oid:
+        raise SystemExit("compressed SQL bytes do not match the committed blob")
     decoder = zlib.decompressobj(16 + zlib.MAX_WBITS)
     limit = min(MAX_REVIEW_SQL_BYTES, remaining)
     try:
@@ -2863,7 +2887,9 @@ def decode_compressed_sql(
     return encoded, decoded
 
 
-def compressed_sql_diff(repo: Path, before: bytes, after: bytes) -> str:
+def compressed_sql_diff(repo: Path, before: bytes, after: bytes, *, timeout_seconds: float = 30) -> str:
+    if timeout_seconds <= 0:
+        raise SystemExit("compressed SQL projection exceeded its preparation budget")
     with tempfile.TemporaryDirectory(prefix="autoreview-sql-", dir=safe_temp_root(repo)) as directory:
         root = Path(directory)
         (root / "before").write_bytes(before)
@@ -2877,13 +2903,16 @@ def compressed_sql_diff(repo: Path, before: bytes, after: bytes) -> str:
                  "diff", "--no-index", *SAFE_DIFF_FLAGS, "--text", "--diff-algorithm=myers",
                  "-U3", "--inter-hunk-context=0", "--no-indent-heuristic", "--", "before", "after"],
                 cwd=root, env=env, stdout=subprocess.PIPE,
-                stderr=subprocess.PIPE, timeout=30,
+                stderr=subprocess.PIPE, timeout=timeout_seconds,
             )
         except subprocess.TimeoutExpired:
             raise SystemExit("compressed SQL diff exceeded its 30 second preparation limit") from None
     if result.returncode not in {0, 1}:
         raise SystemExit("cannot construct compressed SQL text diff")
-    text = result.stdout.decode("utf-8")
+    # Optional Git-generated hunk labels can truncate a multibyte character.
+    patch = re.sub(rb"(^@@ -\d+(?:,\d+)? \+\d+(?:,\d+)? @@)[^\n]*", rb"\1",
+                   result.stdout, flags=re.MULTILINE)
+    text = patch.decode("utf-8")
     hunk = re.search(r"^@@ ", text, re.MULTILINE)
     return text[hunk.start():] if hunk else "Decoded SQL unchanged; review compression provenance.\n"
 
@@ -2895,6 +2924,8 @@ def capture_compressed_sql(
     binary_paths = set(binary_diff_paths(numstat))
     total = 0
     encoded_total = 0
+    total_lines = 0
+    deadline = None
     records = raw_diff.split("\0")
     for index in range(0, len(records) - 1, 2):
         metadata, path = records[index:index + 2]
@@ -2906,6 +2937,10 @@ def capture_compressed_sql(
         if (change not in {"A", "M"} or new_mode not in {"100644", "100755"}
                 or old_mode not in {"000000", "100644", "100755"}):
             continue
+        if deadline is None:
+            deadline = time.monotonic() + MAX_REVIEW_SQL_PREPARATION_SECONDS
+        if time.monotonic() >= deadline:
+            raise SystemExit("compressed SQL projection exceeded its preparation budget")
         provenance = []
         contents = []
         for side, mode, oid in (("before", old_mode, old_oid), ("after", new_mode, new_oid)):
@@ -2915,10 +2950,14 @@ def capture_compressed_sql(
                 continue
             encoded, decoded = decode_compressed_sql(
                 repo, oid, MAX_REVIEW_SQL_TOTAL_BYTES - total,
-                MAX_REVIEW_SQL_TOTAL_COMPRESSED_BYTES - encoded_total,
+                MAX_REVIEW_SQL_TOTAL_COMPRESSED_BYTES - encoded_total, deadline=deadline,
             )
             encoded_total += len(encoded)
             total += len(decoded)
+            lines = decoded.count(b"\n") + bool(decoded and not decoded.endswith(b"\n"))
+            total_lines += lines
+            if lines > MAX_REVIEW_SQL_LINES or total_lines > MAX_REVIEW_SQL_TOTAL_LINES:
+                raise SystemExit("compressed SQL exceeds the 250,000 per-side or 500,000 aggregate line limit")
             contents.append(decoded)
             provenance.append(
                 f"compressed-sql {side}: oid={oid} mode={mode} "
@@ -2928,7 +2967,9 @@ def capture_compressed_sql(
             )
         old_path = json.dumps("a/" + path, ensure_ascii=True) if old_mode != "000000" else "/dev/null"
         new_path = json.dumps("b/" + path, ensure_ascii=True)
-        decoded_patch = compressed_sql_diff(repo, *contents)
+        decoded_patch = compressed_sql_diff(repo, *contents, timeout_seconds=min(30, deadline - time.monotonic()))
+        if time.monotonic() >= deadline:
+            raise SystemExit("compressed SQL projection exceeded its preparation budget")
         if old_mode == "000000" and not contents[1]:
             decoded_patch = "Added empty decoded SQL; review compression provenance.\n"
         projections[path] = (
