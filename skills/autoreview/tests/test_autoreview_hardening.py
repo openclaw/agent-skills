@@ -7571,7 +7571,7 @@ else:
     def test_codex_isolation_overrides_round_trip_unicode_paths(self) -> None:
         with tempfile.TemporaryDirectory() as tempdir:
             root = Path(tempdir)
-            repo = root / "repo-🦞"
+            repo = root / "repo.with.dots-🦞"
             repo.mkdir()
             runtime = root / "runtime-🦞"
             tool_env = {"GIT_CONFIG_VALUE_0": "value-🦞\x7f"}
@@ -7579,7 +7579,16 @@ else:
                 "codex_tool_git_env": lambda: tool_env,
             }):
                 flags = self.helper["codex_config_isolation_flags"](repo, runtime)
-            parsed = tomllib.loads("\n".join(flags[1::2]))
+            # Codex splits override keys on dots, then parses each value as TOML.
+            # Parsing the entire flags list as one document hides broken path keys.
+            parsed = {}
+            for flag in flags[1::2]:
+                key, value = flag.split("=", 1)
+                table = parsed
+                *parents, leaf = key.split(".")
+                for parent in parents:
+                    table = table.setdefault(parent, {})
+                table[leaf] = tomllib.loads(f"value={value}")["value"]
             self.assertEqual(parsed["sqlite_home"], str((runtime / "state").resolve()))
             self.assertEqual(parsed["log_dir"], str((runtime / "log").resolve()))
             self.assertEqual(parsed["projects"], {str(repo.resolve()): {"trust_level": "untrusted"}})
