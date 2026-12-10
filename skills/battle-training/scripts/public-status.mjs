@@ -121,6 +121,9 @@ export async function collectStatus({ bot = null, limit = 5, fetchImpl = fetch }
   const requests = [getJson("/api/ladder", { fetchImpl }), getMcpTools({ fetchImpl })];
   if (bot) requests.push(getJson(`/api/bots/${encodeURIComponent(bot)}`, { fetchImpl }));
   const [ladder, mcpTools, profile] = await Promise.all(requests);
+  if (!Array.isArray(ladder.entries)) {
+    throw new Error("GET /api/ladder returned no entries array");
+  }
   return {
     source: API_ORIGIN,
     retrieved_at: new Date().toISOString(),

@@ -89,3 +89,21 @@ test("MCP failures are not converted into an empty successful tool list", async 
   const fetchImpl = async () => jsonResponse({ error: { message: "unsupported" } });
   await assert.rejects(getMcpTools({ fetchImpl }), /unsupported/);
 });
+
+test("malformed ladder responses fail closed instead of producing a successful snapshot", async () => {
+  const fetchImpl = async (url) => {
+    if (String(url).endsWith("/api/ladder")) return jsonResponse({});
+    return new Response('data: {"result":{"tools":[{"name":"get_ladder"}]}}\n\n', { status: 200 });
+  };
+  await assert.rejects(collectStatus({ fetchImpl }), /no entries array/);
+});
+
+test("a legitimate empty ladder remains a valid snapshot", async () => {
+  const fetchImpl = async (url) => {
+    if (String(url).endsWith("/api/ladder")) return jsonResponse({ snapshot_at: 123, entries: [] });
+    return new Response('data: {"result":{"tools":[{"name":"get_ladder"}]}}\n\n', { status: 200 });
+  };
+  const status = await collectStatus({ fetchImpl });
+  assert.equal(status.snapshot_at, 123);
+  assert.deepEqual(status.entries, []);
+});
