@@ -5162,7 +5162,8 @@ def codex_config_isolation_flags(repo: Path, runtime_root: Path) -> list[str]:
         "-c",
         "skills.config=[]",
         "-c",
-        f"projects.{toml_string(str(repo.resolve()))}.trust_level=\"untrusted\"",
+        # CLI keys split on dots without unquoting; keep literal paths in the value.
+        f'projects={{{toml_string(str(repo.resolve()))}={{trust_level="untrusted"}}}}',
         "-c",
         'shell_environment_policy.inherit="core"',
         "-c",
