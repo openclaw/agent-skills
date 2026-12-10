@@ -1837,13 +1837,22 @@ class AutoreviewHardeningTests(unittest.TestCase):
                 role, "./src/token_count.py", role=role,
             ) as (repo, sends, *_):
                 source = repo / "src/token_count.py"
-                original = self.helper["capture_source_context"]
+                original = self.helper["source_context_path"]
+                original_fingerprint = self.helper["source_file_fingerprint"]
                 seen = []
+                changed = False
 
-                def capture(repo, path, commit):
-                    record = original(repo, path, commit)
+                def capture(repo, path):
                     seen.append(path)
-                    if len(seen) == 1:
+                    return original(repo, path)
+
+                def fingerprint(path, *args, **kwargs):
+                    nonlocal changed
+                    record = original_fingerprint(path, *args, **kwargs)
+                    # Wait for both raw aliases to be admitted, then mutate
+                    # between the first path's before and after fences.
+                    if path == source and len(seen) == 2 and not changed:
+                        changed = True
                         if change == "bytes":
                             source.write_bytes(source.read_bytes().replace(b"7", b"8"))
                         else:
@@ -1853,10 +1862,12 @@ class AutoreviewHardeningTests(unittest.TestCase):
                     return record
 
                 with mock.patch.dict(self.helper["main_impl"].__globals__, {
-                    "capture_source_context": capture,
+                    "source_context_path": capture,
+                    "source_file_fingerprint": fingerprint,
                 }), self.assertRaisesRegex(SystemExit, "source context changed while being captured"):
                     self.helper["main_impl"]()
                 self.assertEqual(seen, ["src/token_count.py", "./src/token_count.py"])
+                self.assertTrue(changed)
                 self.assertFalse(sends)
 
     def test_source_context_deduplication_preserves_distinct_paths_and_evidence_roles(self):
@@ -2084,8 +2095,8 @@ class AutoreviewHardeningTests(unittest.TestCase):
             ("staged only", "absent from the reviewed commit"),
             ("missing", "evidence changed or became unreadable"),
             ("tree", "regular checkout path"),
-            ("symlink mode", "unsafe mixed source mode"),
-            ("gitlink mode", "unsafe mixed source mode"),
+            ("symlink mode", "unsafe source context mode"),
+            ("gitlink mode", "unsafe source context mode"),
             ("binary", "binary file"), ("non-UTF8", "non-UTF-8 file"),
         ):
             def setup(repo, source):
@@ -2125,12 +2136,12 @@ class AutoreviewHardeningTests(unittest.TestCase):
             absent_commit = git(repo, "rev-parse", "HEAD^^").strip()
             with self.assertRaisesRegex(SystemExit, "absent from the reviewed commit"):
                 capture(repo, "src/token_count.py", absent_commit)
-            original = self.helper["read_git_source"]
+            original = self.helper["read_source_context_blobs"]
 
             def corrupt(*args):
-                return original(*args)._replace(content="wrong object bytes\n")
+                return {oid: b"wrong object bytes\n" for oid in original(*args)}
 
-            with mock.patch.dict(capture.__globals__, {"read_git_source": corrupt}):
+            with mock.patch.dict(capture.__globals__, {"read_source_context_blobs": corrupt}):
                 with self.assertRaisesRegex(SystemExit, "do not match the committed blob"):
                     self.helper["main_impl"]()
             self.assertFalse(sends)
@@ -2150,7 +2161,7 @@ class AutoreviewHardeningTests(unittest.TestCase):
                     source.write_bytes(original_bytes.replace(b"7", b"8"))
                     os.utime(source, ns=(info.st_atime_ns, info.st_mtime_ns))
 
-                name = {"capture": "read_git_source", "preparation": "prepare_review_prompts"}.get(timing, "run_engine")
+                name = {"capture": "read_source_context_blobs", "preparation": "prepare_review_prompts"}.get(timing, "run_engine")
                 original = self.helper["main_impl"].__globals__[name]
 
                 def mutation(*args):
@@ -8683,7 +8694,7 @@ os.execv(target, [str(target), *sys.argv[1:]])
     @unittest.skipIf(os.name == "nt", "the fake executable is POSIX-only")
     def test_dry_run_flag_uses_external_staging_and_rejects_unsafe_fallback(self) -> None:
         with tempfile.TemporaryDirectory() as tempdir:
-            root = Path(tempdir)
+            root = Path(tempdir).resolve()
             repo = init_repo(root)
             source = repo / "source.txt"
             source.write_text("staged\n", encoding="utf-8")
