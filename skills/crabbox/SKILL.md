@@ -98,6 +98,19 @@ test -n "$CRABBOX"
 
 ## Lease Lifetime
 
+For a fresh one-shot coordinator test, use [run-proof.py](scripts/run-proof.py)
+from the trusted checkout instead of copying a task controller:
+
+```sh
+python3 <skill-dir>/scripts/run-proof.py native [--flag=value ...] -- <check-command>
+```
+
+Use `--flag=true` for switches. Select `openclaw` instead of `native` when
+the consumer requires `node scripts/crabbox-wrapper.mjs`. Preserve the selected
+provider, proof flags and source policy. The launcher hands off to `run`;
+only the allocator handles rollback and automatic release. Capture exit status
+and logs as evidence, not as input to a second cleanup pass.
+
 Before allocation, reuse, extension, or cleanup, read the complete
 [lease lifetime rules](references/lease-lifetime.md). Provisioned/direct TTL
 includes preparation;

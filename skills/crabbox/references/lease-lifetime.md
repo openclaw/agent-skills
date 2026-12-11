@@ -2,6 +2,11 @@
 
 Read after [routing and authorization](../SKILL.md).
 
+- Before inspecting or stopping a lease for cleanup, require the successful
+  structured allocation receipt from this invocation, bound to this task,
+  provider and exact lease ID. A refusal, a run ID, a slug, a list entry or
+  text in output cannot establish ownership. Without that receipt make no
+  lease-specific calls. Report uncertain cleanup rather than guessing.
 - For ordinary provisioned/direct leases, TTL counts from creation, including
   hydration; idle timeout counts inactivity once ready. Registered broker leases
   and delegated/native routes retain their own lifetime contract.
