@@ -176,6 +176,11 @@ MAX_REVIEW_SQL_TOTAL_COMPRESSED_BYTES = 100 * 1024 * 1024
 MAX_REVIEW_SQL_LINES = 250_000
 MAX_REVIEW_SQL_TOTAL_LINES = 500_000
 MAX_REVIEW_SQL_PREPARATION_SECONDS = 60
+# Every format shares the SQL projection's decoder, refusals and aggregate limits.
+COMPRESSED_TEXT_KINDS = {".sql.gz": "SQL", ".json.gz": "JSON"}
+COMPRESSED_PROVENANCE_PREFIXES = tuple(
+    f"compressed-{kind.lower()} " for kind in COMPRESSED_TEXT_KINDS.values()
+)
 MAX_REVIEW_IMAGE_BYTES = 20 * 1024 * 1024
 MAX_REVIEW_IMAGE_TOTAL_BYTES = 100 * 1024 * 1024
 # Rebatch evidence before eager planning repeats nearly full context for tiny
@@ -2560,8 +2565,13 @@ def credential_source_path(path: Path) -> bool:
     )
 
 
+def uncompressed_json_path(normalized: str) -> str:
+    # Compression must not change how a JSON credential name is classified.
+    return normalized[:-3] if normalized.lower().endswith(".json.gz") else normalized
+
+
 def token_credential_store_path(normalized: str) -> bool:
-    path = Path(normalized)
+    path = Path(uncompressed_json_path(normalized))
     parts = {part.lower() for part in path.parts}
     compressed_sql = path.name.lower().endswith(".sql.gz")
     stem = path.name[:-7].lower() if compressed_sql else path.stem.lower()
@@ -2678,7 +2688,7 @@ def credential_document_path(path: Path) -> bool:
 
 
 def tracked_sensitive_repo_path_risk(rel: str, *, regular_file: bool = True) -> str | None:
-    normalized = rel.replace(os.sep, "/")
+    normalized = uncompressed_json_path(rel.replace(os.sep, "/"))
     path = Path(normalized)
     parts = {part.lower() for part in path.parts}
     if (
@@ -2850,48 +2860,51 @@ def image_media_type(path: str, content: bytes) -> str | None:
 
 def decode_compressed_sql(
     repo: Path, oid: str, remaining: int, encoded_remaining: int, *, deadline: float,
+    kind: str = "SQL",
 ) -> tuple[bytes, bytes]:
     def read_blob(*args: str) -> bytes:
         remaining_seconds = deadline - time.monotonic()
         if remaining_seconds <= 0:
-            raise SystemExit("compressed SQL projection exceeded its preparation budget")
+            raise SystemExit(f"compressed {kind} projection exceeded its preparation budget")
         try:
             return git_bytes(repo, "cat-file", *args, oid,
                              timeout_seconds=remaining_seconds).stdout
         except subprocess.TimeoutExpired:
-            raise SystemExit("compressed SQL projection exceeded its preparation budget") from None
+            raise SystemExit(f"compressed {kind} projection exceeded its preparation budget") from None
 
     encoded_size = int(read_blob("-s").strip())
     if encoded_size > min(MAX_REVIEW_SQL_COMPRESSED_BYTES, encoded_remaining):
-        raise SystemExit("compressed SQL exceeds the 20 MiB encoded or 100 MiB aggregate encoded limit")
+        raise SystemExit(f"compressed {kind} exceeds the 20 MiB encoded or 100 MiB aggregate encoded limit")
     encoded = read_blob("blob")
     digest = hashlib.new("sha1" if len(oid) == 40 else "sha256")
     digest.update(f"blob {len(encoded)}\0".encode("ascii"))
     digest.update(encoded)
     if digest.hexdigest() != oid:
-        raise SystemExit("compressed SQL bytes do not match the committed blob")
+        raise SystemExit(f"compressed {kind} bytes do not match the committed blob")
     decoder = zlib.decompressobj(16 + zlib.MAX_WBITS)
     limit = min(MAX_REVIEW_SQL_BYTES, remaining)
     try:
         decoded = decoder.decompress(encoded, limit + 1)
     except zlib.error:
-        raise SystemExit("compressed SQL has invalid gzip data or checksum") from None
+        raise SystemExit(f"compressed {kind} has invalid gzip data or checksum") from None
     if len(decoded) > limit or decoder.unconsumed_tail:
-        raise SystemExit("compressed SQL exceeds the 32 MiB decoded or 100 MiB aggregate limit")
+        raise SystemExit(f"compressed {kind} exceeds the 32 MiB decoded or 100 MiB aggregate limit")
     if not decoder.eof or decoder.unused_data:
-        raise SystemExit("compressed SQL requires one complete gzip member without trailing data")
+        raise SystemExit(f"compressed {kind} requires one complete gzip member without trailing data")
     try:
         decoded.decode("utf-8")
     except UnicodeDecodeError:
-        raise SystemExit("compressed SQL must decode to strict UTF-8 text") from None
+        raise SystemExit(f"compressed {kind} must decode to strict UTF-8 text") from None
     if b"\0" in decoded:
-        raise SystemExit("compressed SQL must not contain NUL bytes")
+        raise SystemExit(f"compressed {kind} must not contain NUL bytes")
     return encoded, decoded
 
 
-def compressed_sql_diff(repo: Path, before: bytes, after: bytes, *, timeout_seconds: float = 30) -> str:
+def compressed_sql_diff(
+    repo: Path, before: bytes, after: bytes, *, timeout_seconds: float = 30, kind: str = "SQL",
+) -> str:
     if timeout_seconds <= 0:
-        raise SystemExit("compressed SQL projection exceeded its preparation budget")
+        raise SystemExit(f"compressed {kind} projection exceeded its preparation budget")
     with tempfile.TemporaryDirectory(prefix="autoreview-sql-", dir=safe_temp_root(repo)) as directory:
         root = Path(directory)
         (root / "before").write_bytes(before)
@@ -2908,15 +2921,15 @@ def compressed_sql_diff(repo: Path, before: bytes, after: bytes, *, timeout_seco
                 stderr=subprocess.PIPE, timeout=timeout_seconds,
             )
         except subprocess.TimeoutExpired:
-            raise SystemExit("compressed SQL diff exceeded its 30 second preparation limit") from None
+            raise SystemExit(f"compressed {kind} diff exceeded its 30 second preparation limit") from None
     if result.returncode not in {0, 1}:
-        raise SystemExit("cannot construct compressed SQL text diff")
+        raise SystemExit(f"cannot construct compressed {kind} text diff")
     # Optional Git-generated hunk labels can truncate a multibyte character.
     patch = re.sub(rb"(^@@ -\d+(?:,\d+)? \+\d+(?:,\d+)? @@)[^\n]*", rb"\1",
                    result.stdout, flags=re.MULTILINE)
     text = patch.decode("utf-8")
     hunk = re.search(r"^@@ ", text, re.MULTILINE)
-    return text[hunk.start():] if hunk else "Decoded SQL unchanged; review compression provenance.\n"
+    return text[hunk.start():] if hunk else f"Decoded {kind} unchanged; review compression provenance.\n"
 
 
 def capture_compressed_sql(
@@ -2931,7 +2944,10 @@ def capture_compressed_sql(
     records = raw_diff.split("\0")
     for index in range(0, len(records) - 1, 2):
         metadata, path = records[index:index + 2]
-        if not path.endswith(".sql.gz") or path in blocked_paths or path not in binary_paths:
+        kind = next(
+            (kind for suffix, kind in COMPRESSED_TEXT_KINDS.items() if path.endswith(suffix)), None,
+        )
+        if kind is None or path in blocked_paths or path not in binary_paths:
             continue
         old_mode, new_mode, old_oid, new_oid, change = metadata.lstrip(":").split()
         if change == "D":
@@ -2942,38 +2958,41 @@ def capture_compressed_sql(
         if deadline is None:
             deadline = time.monotonic() + MAX_REVIEW_SQL_PREPARATION_SECONDS
         if time.monotonic() >= deadline:
-            raise SystemExit("compressed SQL projection exceeded its preparation budget")
+            raise SystemExit(f"compressed {kind} projection exceeded its preparation budget")
+        label = f"compressed-{kind.lower()}"
         provenance = []
         contents = []
         for side, mode, oid in (("before", old_mode, old_oid), ("after", new_mode, new_oid)):
             if mode == "000000":
                 contents.append(b"")
-                provenance.append(f"compressed-sql {side}: absent\n")
+                provenance.append(f"{label} {side}: absent\n")
                 continue
             encoded, decoded = decode_compressed_sql(
                 repo, oid, MAX_REVIEW_SQL_TOTAL_BYTES - total,
-                MAX_REVIEW_SQL_TOTAL_COMPRESSED_BYTES - encoded_total, deadline=deadline,
+                MAX_REVIEW_SQL_TOTAL_COMPRESSED_BYTES - encoded_total, deadline=deadline, kind=kind,
             )
             encoded_total += len(encoded)
             total += len(decoded)
             lines = decoded.count(b"\n") + bool(decoded and not decoded.endswith(b"\n"))
             total_lines += lines
             if lines > MAX_REVIEW_SQL_LINES or total_lines > MAX_REVIEW_SQL_TOTAL_LINES:
-                raise SystemExit("compressed SQL exceeds the 250,000 per-side or 500,000 aggregate line limit")
+                raise SystemExit(f"compressed {kind} exceeds the 250,000 per-side or 500,000 aggregate line limit")
             contents.append(decoded)
             provenance.append(
-                f"compressed-sql {side}: oid={oid} mode={mode} "
+                f"{label} {side}: oid={oid} mode={mode} "
                 f"encoded_bytes={len(encoded)} decoded_bytes={len(decoded)} "
                 f"encoded_sha256={hashlib.sha256(encoded).hexdigest()} "
                 f"decoded_sha256={hashlib.sha256(decoded).hexdigest()}\n"
             )
         old_path = json.dumps("a/" + path, ensure_ascii=True) if old_mode != "000000" else "/dev/null"
         new_path = json.dumps("b/" + path, ensure_ascii=True)
-        decoded_patch = compressed_sql_diff(repo, *contents, timeout_seconds=min(30, deadline - time.monotonic()))
+        decoded_patch = compressed_sql_diff(
+            repo, *contents, timeout_seconds=min(30, deadline - time.monotonic()), kind=kind,
+        )
         if time.monotonic() >= deadline:
-            raise SystemExit("compressed SQL projection exceeded its preparation budget")
+            raise SystemExit(f"compressed {kind} projection exceeded its preparation budget")
         if old_mode == "000000" and not contents[1]:
-            decoded_patch = "Added empty decoded SQL; review compression provenance.\n"
+            decoded_patch = f"Added empty decoded {kind}; review compression provenance.\n"
         projections[path] = (
             f"diff --git {json.dumps('a/' + path)} {new_path}\n"
             + "".join(provenance)
@@ -3839,26 +3858,26 @@ def branch_bundle(repo: Path, base_ref: str) -> CapturedBundle:
     )
     omitted_paths = tracked_sensitive_paths(branch_paths, branch_raw)
     links = gitlink_manifest(repo, branch_raw, merge_base, head_ref, "merge-base -> HEAD")
-    sql = capture_compressed_sql(repo, branch_raw, branch_numstat, omitted_paths)
+    compressed = capture_compressed_sql(repo, branch_raw, branch_numstat, omitted_paths)
     records = branch_raw.split("\0")
     image_raw = "".join(
         records[index] + "\0" + records[index + 1] + "\0"
-        for index in range(0, len(records) - 1, 2) if records[index + 1] not in sql
+        for index in range(0, len(records) - 1, 2) if records[index + 1] not in compressed
     )
     image_numstat = "\0".join(
         record for record in branch_numstat.split("\0")
-        if record.split("\t", 2)[-1] not in sql
+        if record.split("\t", 2)[-1] not in compressed
     )
     images = capture_added_branch_images(repo, image_raw, image_numstat, omitted_paths)
     branch_patch = git(
         repo, "diff-tree", *COMMIT_DIFF_FLAGS, "--patch", "--end-of-options", merge_base, head_ref,
     )
     original_patch = branch_patch
-    if sql:
+    if compressed:
         branch_patch = "".join(
-            sql.get(path, patch)
+            compressed.get(path, patch)
             for path, patch in local_patch_ownership(
-                branch_patch, branch_paths, "compressed SQL", raw_diff=branch_raw,
+                branch_patch, branch_paths, "compressed text", raw_diff=branch_raw,
             )
         )
     branch_patch = omit_tracked_sensitive_diff_units(
@@ -4421,7 +4440,7 @@ def update_review_chunk_context(
         if match:
             return int(match.group(1)) + 1, None, False
         return next_new_line, None, False
-    if not in_hunk and line.startswith("compressed-sql "):
+    if not in_hunk and line.startswith(COMPRESSED_PROVENANCE_PREFIXES):
         context.append(line)
         return next_new_line, next_old_line, False
     if not in_hunk and line.startswith(("--- ", "+++ ")):
@@ -4457,7 +4476,7 @@ def compact_review_chunk_context(context: list[str]) -> list[str]:
     hunk_header = next((entry for entry in context if entry.startswith("@@ ")), None)
     path_header = new_header if new_header and new_header != "+++ /dev/null\n" else old_header
     compact = [path_header or context[0]]
-    compact.extend(entry for entry in context if entry.startswith("compressed-sql "))
+    compact.extend(entry for entry in context if entry.startswith(COMPRESSED_PROVENANCE_PREFIXES))
     if hunk_header:
         compact.append(hunk_header)
     return compact
@@ -4733,6 +4752,8 @@ def render_review_prompt(
           findings use line 1. For every finding on projected SQL use null source_attribution.
           Blob IDs are provenance, not mixed-source record IDs. This is text review, not SQL
           execution, schema validation or proof that an artifact matches its generator.
+        - Compressed JSON projections follow the same line, null source_attribution and
+          provenance rules at the original .json.gz path. JSON syntax is not validated.
         - Binary deletions include Git metadata only, not the former binary contents.
           Review the removal's impact without claiming to have inspected those contents.
         - Read-only tools and web search may verify external dependency contracts.

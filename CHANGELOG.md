@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Review bounded committed JSON gzip changes as decoded text through the SQL projection, sharing its limits, blob provenance and refusals; classify `.json.gz` credential names like their `.json` names.
+
 ## 0.9.0 - 2026-12-09
 
 **Highlights:** Review committed SQL gzip changes, preserve Codex credential refreshes, and safely handle workspace-owned temporary storage.
