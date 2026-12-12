@@ -140,7 +140,8 @@ An effort-only override keeps the model. `--engine`, `--model`, and `--thinking`
 override defaults; per-engine environment overrides use `AUTOREVIEW_<ENGINE>_*`.
 Ultrafast requires model-catalog support, otherwise Codex sends the standard tier.
 `--codex-speed fast` selects priority; `default` selects standard. A raw
-`--codex-config service_tier=...` retains its value.
+`--codex-config service_tier=...` retains its value except that GPT-6.3 Astra
+uses standard instead of Ultrafast.
 
 Read [engine options](references/engines.md) before selecting another model/effort,
 projecting a provider route, or using Claude, Amp, or Pi. Kimi is refused even in

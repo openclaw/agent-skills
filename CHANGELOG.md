@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Validate GPT-6.3 Astra review effort before preparation and use Standard instead of unsupported Ultrafast, without changing the GPT-6.2 Sol default.
+
 - Allow exact-branch cross-platform validation when a fork event does not start the normal checks.
 
 - Refresh pinned Node setup and CodeQL actions and Codex sandbox tooling while retaining the Python 3.10 optional-dependency floor.

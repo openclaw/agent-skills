@@ -16,7 +16,7 @@ produces no helper-validated machine status or helper isolation guarantees.
   Explicit `gpt-6-sol`: access-only `gpt-6-luna` retry.
 - Other explicit models, including Luna/Astra: no model fallback.
 - Explicit `gpt-5.6-sol`: access-only `gpt-5.6-terra` retry.
-- GPT-6.1 Sol and GPT-6.2 Sol/Astra reject `none`/`minimal` effort before review preparation;
+- GPT-6 Astra, GPT-6.1 Sol, GPT-6.2 Sol/Astra and GPT-6.3 Astra reject `none`/`minimal` effort before review preparation;
   GPT-6 Sol/Luna reject `minimal`. Effort-only override keeps default model.
 - Honor explicit user engine/model choices. No automatic fallback between engines.
 - On Linux, preflight also runs the selected Codex installation inside its tool
@@ -25,7 +25,9 @@ produces no helper-validated machine status or helper isolation guarantees.
 
 - Override defaults: `--engine`, `--model`, `--thinking`.
 - Codex tier: Ultrafast when active model catalog lists it; otherwise Codex silently
-  sends standard tier. Raw `--codex-config service_tier=...` keeps its value.
+  sends standard tier. GPT-6.3 Astra supports Fast but not Pro mode or Ultrafast.
+  The helper maps Ultrafast to standard for that model, including raw
+  `--codex-config service_tier=...` overrides. Other raw tiers keep their value.
 - `--codex-speed fast`: priority service. `--codex-speed default`: standard tier.
 - `--codex-no-fallback`: keep the selected Codex model and initial authentication
   route. Disables all helper model retries and configured-provider rerouting,
@@ -44,14 +46,13 @@ produces no helper-validated machine status or helper isolation guarantees.
 - Per-engine environment overrides: `AUTOREVIEW_<ENGINE>_*`.
 
 Account cannot access Sol/Luna: pin available model.
-Require GPT-6 Astra without model fallback: select explicitly:
+Require GPT-6.3 Astra without model fallback: select explicitly:
 
 ```bash
-"$AUTOREVIEW" --mode local --model gpt-6-astra --thinking high
+"$AUTOREVIEW" --mode local --model gpt-6.3-astra --thinking high
 ```
 
-- GPT-6.1 Sol, GPT-6 Astra, and GPT-6.2 Sol/Astra: `low`, `medium`, `high`, `xhigh`, `max`;
-  neither supports `none`/`minimal`.
+- GPT-6.1 Sol, GPT-6 Astra, GPT-6.2 Sol/Astra and GPT-6.3 Astra: `low`, `medium`, `high`, `xhigh`, `max`.
 - GPT-6 Sol + Luna: additionally support `none`, never `minimal`.
 - AutoReview default: `medium`; no fallback from explicit Luna/Astra selection.
 - Codex `ultra`: automatic delegation; outside helper's supported effort levels.
@@ -61,6 +62,7 @@ Require GPT-6 Astra without model fallback: select explicitly:
 See [GPT-6.1 Sol](https://developers.openai.com/api/docs/models/gpt-6.1-sol),
 [GPT-6.2 Sol](https://developers.openai.com/api/docs/models/gpt-6.2-sol),
 [GPT-6.2 Astra](https://developers.openai.com/api/docs/models/gpt-6.2-astra),
+[GPT-6.3 Astra](https://developers.openai.com/api/docs/models/gpt-6.3-astra),
 [GPT-6 Sol](https://developers.openai.com/api/docs/models/gpt-6-sol), and
 [GPT-6 Luna](https://developers.openai.com/api/docs/models/gpt-6-luna) model docs
 and [Codex reasoning modes](https://learn.chatgpt.com/docs/models#know-when-to-use-max-or-ultra).
