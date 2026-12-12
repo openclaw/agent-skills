@@ -17,7 +17,7 @@ Run the zero-dependency Node 22 helper with an explicit MCP endpoint:
 node {baseDir}/scripts/public-status.mjs --mcp https://example.com/mcp --json
 ```
 
-The helper sends only the read-only JSON-RPC `tools/list` method and returns the tool names. `--json` selects machine output; omit it for a bounded human-readable report.
+The helper performs the MCP `initialize` handshake, validates the negotiated Streamable HTTP protocol (`2025-06-18` or `2025-03-26`), sends `notifications/initialized`, and then uses only the read-only JSON-RPC `tools/list` method. It forwards any `Mcp-Session-Id` and the negotiated `MCP-Protocol-Version` on subsequent requests. Continuation cursors are followed for up to 20 pages; repeated cursors or a longer listing fail explicitly instead of appearing complete. `--json` selects machine output; omit it for a bounded human-readable report.
 
 Add up to four public JSON documents. Each `--document` is an absolute HTTP(S) URL without embedded credentials:
 
@@ -63,10 +63,12 @@ Before any account or controller write, read the official instructions at https:
 
 ## Verify this skill
 
-Run the offline tests with mocked HTTP responses:
+Run the unit tests with mocked HTTP responses and the end-to-end CLI proof:
 
 ```bash
-node --test {baseDir}/scripts/public-status.test.mjs
+node --test {baseDir}/scripts/public-status.test.mjs {baseDir}/scripts/public-status.e2e.test.mjs
 ```
 
-The tests cover argument and URL validation, generic document handling, bounded entries, SSE and JSON MCP responses, HTTP failures and malformed responses. No test calls a real provider or makes a write.
+The tests cover argument and URL validation, generic document handling, bounded entries, SSE and JSON MCP responses, HTTP failures and malformed responses. They also verify protocol negotiation, session headers, continuation cursors and explicit incomplete-listing errors.
+
+The end-to-end test starts an anonymous HTTP server on `127.0.0.1` that rejects `tools/list` before initialization, assigns a session and returns two tool pages. It runs an exact copy of the shipped CLI from a temporary path containing spaces, reads an independent JSON document over HTTP and emits the command output plus a request/response trace. It contacts no external provider and performs no account or controller write.

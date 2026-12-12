@@ -1,10 +1,14 @@
 #!/usr/bin/env node
 import process from "node:process";
+import { pathToFileURL } from "node:url";
 
 const USER_AGENT = "openclaw-mcp-public-inspector-readonly/1.0";
 const REQUEST_TIMEOUT_MS = 10_000;
 const MAX_DOCUMENTS = 4;
+const MAX_TOOL_PAGES = 20;
 const MAX_RENDERED_DOCUMENT_CHARS = 12_000;
+const PREFERRED_PROTOCOL_VERSION = "2025-06-18";
+const SUPPORTED_PROTOCOL_VERSIONS = new Set(["2025-06-18", "2025-03-26"]);
 
 function parseHttpUrl(value, flag) {
   let url;
@@ -84,22 +88,79 @@ export function parseMcpPayload(text) {
   }
 }
 
-export async function getMcpTools(mcpUrl, { fetchImpl = fetch } = {}) {
-  const response = await fetchImpl(mcpUrl, {
+async function postMcp(mcpUrl, message, headers, fetchImpl) {
+  return fetchImpl(mcpUrl, {
     method: "POST",
     headers: {
       accept: "application/json, text/event-stream",
       "content-type": "application/json",
       "User-Agent": USER_AGENT,
+      ...headers,
     },
-    body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/list", params: {} }),
+    body: JSON.stringify(message),
     signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
   });
-  if (!response.ok) throw new Error(`MCP tools/list returned HTTP ${response.status}`);
+}
+
+async function readMcpResponse(response, operation) {
+  if (!response.ok) throw new Error(`MCP ${operation} returned HTTP ${response.status}`);
   const payload = parseMcpPayload(await response.text());
-  if (payload.error) throw new Error(`MCP tools/list returned ${payload.error.message || "an error"}`);
-  if (!Array.isArray(payload.result?.tools)) throw new Error("MCP tools/list returned no tools array");
-  return payload.result.tools.map((tool) => tool.name).filter((name) => typeof name === "string");
+  if (payload.error) throw new Error(`MCP ${operation} returned ${payload.error.message || "an error"}`);
+  return payload;
+}
+
+export async function getMcpTools(mcpUrl, { fetchImpl = fetch } = {}) {
+  const initializeResponse = await postMcp(mcpUrl, {
+    jsonrpc: "2.0",
+    id: 1,
+    method: "initialize",
+    params: {
+      protocolVersion: PREFERRED_PROTOCOL_VERSION,
+      capabilities: {},
+      clientInfo: { name: "openclaw-mcp-public-inspector", version: "1.0.0" },
+    },
+  }, {}, fetchImpl);
+  const initialize = await readMcpResponse(initializeResponse, "initialize");
+  const protocolVersion = initialize.result?.protocolVersion;
+  if (!SUPPORTED_PROTOCOL_VERSIONS.has(protocolVersion)) {
+    throw new Error(`MCP initialize negotiated unsupported protocol version ${String(protocolVersion)}`);
+  }
+
+  const sessionId = initializeResponse.headers.get("mcp-session-id");
+  const sessionHeaders = { "MCP-Protocol-Version": protocolVersion };
+  if (sessionId) sessionHeaders["Mcp-Session-Id"] = sessionId;
+
+  const initializedResponse = await postMcp(mcpUrl, {
+    jsonrpc: "2.0",
+    method: "notifications/initialized",
+  }, sessionHeaders, fetchImpl);
+  if (!initializedResponse.ok) {
+    throw new Error(`MCP notifications/initialized returned HTTP ${initializedResponse.status}`);
+  }
+  await initializedResponse.text();
+
+  const tools = [];
+  const seenCursors = new Set();
+  let cursor;
+  for (let page = 0; page < MAX_TOOL_PAGES; page += 1) {
+    const params = cursor === undefined ? {} : { cursor };
+    const response = await postMcp(mcpUrl, {
+      jsonrpc: "2.0", id: page + 2, method: "tools/list", params,
+    }, sessionHeaders, fetchImpl);
+    const payload = await readMcpResponse(response, "tools/list");
+    if (!Array.isArray(payload.result?.tools)) throw new Error("MCP tools/list returned no tools array");
+    tools.push(...payload.result.tools.map((tool) => tool.name).filter((name) => typeof name === "string"));
+
+    const nextCursor = payload.result.nextCursor;
+    if (nextCursor === undefined || nextCursor === null) return tools;
+    if (typeof nextCursor !== "string" || nextCursor.length === 0) {
+      throw new Error("MCP tools/list returned an invalid continuation cursor");
+    }
+    if (seenCursors.has(nextCursor)) throw new Error("MCP tools/list repeated a continuation cursor");
+    seenCursors.add(nextCursor);
+    cursor = nextCursor;
+  }
+  throw new Error(`MCP tools/list exceeded ${MAX_TOOL_PAGES} pages; listing incomplete`);
 }
 
 function atPath(document, path) {
@@ -151,7 +212,7 @@ function usage() {
   ].join("\n");
 }
 
-if (import.meta.url === `file://${process.argv[1]}`) {
+if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
   try {
     const options = parseArgs(process.argv.slice(2));
     if (options.help) {
