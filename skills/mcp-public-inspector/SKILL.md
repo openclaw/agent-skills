@@ -30,7 +30,7 @@ node {baseDir}/scripts/public-status.mjs \
 
 Use `--entries <dot.path>` on the document it follows to select and cap an array. `--limit` accepts 1–20 items. Without `--entries`, the document is returned unmodified. The text renderer truncates very large documents instead of flooding the session.
 
-HTTP errors, non-object responses, MCP errors, missing tool arrays and missing entry arrays fail closed with a non-zero exit code. JSON and SSE `data:` responses are supported.
+HTTP errors, non-object responses, MCP errors, missing tool arrays and missing entry arrays fail closed with a non-zero exit code. JSON and SSE responses are supported, including events whose JSON spans multiple `data:` lines.
 
 ## Example: battle.training public arena
 

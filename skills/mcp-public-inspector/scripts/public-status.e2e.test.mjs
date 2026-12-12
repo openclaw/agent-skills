@@ -87,11 +87,15 @@ test("shipped CLI negotiates a required session, reads two tool pages and runs f
       return;
     }
     if (body.method === "tools/list" && !body.params.cursor) {
-      send(200, `data: ${JSON.stringify({
+      const firstPage = JSON.stringify({
         jsonrpc: "2.0",
         id: body.id,
         result: { tools: [{ name: "alpha" }], nextCursor: "page-2" },
-      })}\n\n`, { "content-type": "text/event-stream" });
+      });
+      const resultStart = firstPage.indexOf(',"result"');
+      send(200, `data: ${firstPage.slice(0, resultStart)}\ndata: ${firstPage.slice(resultStart)}\n\n`, {
+        "content-type": "text/event-stream",
+      });
       return;
     }
     if (body.method === "tools/list" && body.params.cursor === "page-2") {

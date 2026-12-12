@@ -78,13 +78,28 @@ export function parseMcpPayload(text) {
   try {
     return JSON.parse(text);
   } catch {
-    const frames = text
-      .split(/\r?\n/)
-      .filter((line) => line.startsWith("data:"))
-      .map((line) => line.slice(5).trim())
-      .filter(Boolean);
-    if (frames.length === 0) throw new Error("MCP returned neither JSON nor an SSE data frame");
-    return JSON.parse(frames.at(-1));
+    const events = [];
+    let dataLines = [];
+    const finishEvent = () => {
+      if (dataLines.length > 0) events.push(dataLines.join("\n"));
+      dataLines = [];
+    };
+    for (const line of text.split(/\r?\n/)) {
+      if (line === "") {
+        finishEvent();
+        continue;
+      }
+      if (line.startsWith(":")) continue;
+      const colon = line.indexOf(":");
+      const field = colon === -1 ? line : line.slice(0, colon);
+      if (field !== "data") continue;
+      let value = colon === -1 ? "" : line.slice(colon + 1);
+      if (value.startsWith(" ")) value = value.slice(1);
+      dataLines.push(value);
+    }
+    finishEvent();
+    if (events.length === 0) throw new Error("MCP returned neither JSON nor an SSE data frame");
+    return JSON.parse(events.at(-1));
   }
 }
 

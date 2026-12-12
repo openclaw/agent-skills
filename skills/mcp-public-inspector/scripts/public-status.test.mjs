@@ -42,10 +42,14 @@ test("HTTP JSON reads reject upstream errors", async () => {
   );
 });
 
-test("MCP parser accepts JSON and the last SSE data frame", () => {
+test("MCP parser accepts JSON and assembles complete multiline SSE events", () => {
   assert.deepEqual(parseMcpPayload('{"result":{"tools":[]}}'), { result: { tools: [] } });
   const payload = parseMcpPayload('event: message\ndata: {"result":{"tools":[{"name":"first"}]}\n\ndata: {"result":{"tools":[{"name":"second"}]}}\n');
   assert.equal(payload.result.tools[0].name, "second");
+  const multiline = parseMcpPayload(
+    'event: message\r\ndata: {"jsonrpc":"2.0","id":2,\r\ndata: "result":{"tools":[{"name":"alpha"}]}}\r\n\r\n',
+  );
+  assert.equal(multiline.result.tools[0].name, "alpha");
   assert.throws(() => parseMcpPayload("not-json"), /neither JSON nor an SSE data frame/);
 });
 
