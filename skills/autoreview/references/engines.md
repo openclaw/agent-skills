@@ -25,8 +25,9 @@ produces no helper-validated machine status or helper isolation guarantees.
 
 - Override defaults: `--engine`, `--model`, `--thinking`.
 - Codex tier: Ultrafast when active model catalog lists it; otherwise Codex silently
-  sends standard tier. GPT-6.3 Astra supports Fast but not Pro mode or Ultrafast.
-  The helper maps Ultrafast to standard for that model, including raw
+  sends standard tier. GPT-6.3 Astra supports Fast but not Pro mode, Ultrafast
+  or Flex ([Batch pricing is Batch-only](https://developers.openai.com/api/docs/pricing)).
+  The helper maps Ultrafast and Flex to standard for that model, including raw
   `--codex-config service_tier=...` overrides. Other raw tiers keep their value.
 - `--codex-speed fast`: priority service. `--codex-speed default`: standard tier.
 - `--codex-no-fallback`: keep the selected Codex model and initial authentication

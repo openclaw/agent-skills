@@ -6334,7 +6334,7 @@ SAFE_CODEX_CONFIG_KEYS = {
 
 
 def codex_standard_tier_fallback(args: argparse.Namespace, tier: str) -> bool:
-    return getattr(args, "model", None) == "gpt-6.3-astra" and tier.strip().strip("\"'").lower() == "ultrafast"
+    return getattr(args, "model", None) == "gpt-6.3-astra" and tier.strip().strip("\"'").lower() in {"ultrafast", "flex"}
 
 
 def codex_config_overrides(args: argparse.Namespace) -> list[str]:

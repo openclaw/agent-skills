@@ -1944,14 +1944,16 @@ class AutoreviewCompatibilityTests(unittest.TestCase):
                 reviewer = AUTOREVIEW.reviewer_args(AUTOREVIEW.parse_args())[0]
                 self.assertEqual(AUTOREVIEW.codex_speed_override(reviewer), expected)
 
-    def test_astra_63_codex_tier_falls_back_only_for_ultrafast(self) -> None:
+    def test_astra_63_codex_tier_falls_back_for_unsupported_speeds(self) -> None:
         for flags, env, expected in (
             ([], {}, "default"),
             (["--codex-speed", "ultrafast"], {}, "default"),
             ([], {"AUTOREVIEW_CODEX_SPEED": "ultrafast"}, "default"),
             (["--codex-config", 'service_tier="ultrafast"'], {}, "default"),
             ([], {"AUTOREVIEW_CODEX_CONFIG": "service_tier=ultrafast"}, "default"),
-            (["--codex-config", 'service_tier="flex"'], {}, "flex"),
+            (["--codex-config", 'service_tier="flex"'], {}, "default"),
+            (["--codex-speed", "flex"], {}, "default"),
+            (["--codex-config", 'service_tier="fast"'], {}, "fast"),
             (["--codex-speed", "fast"], {}, "fast"),
             (["--codex-speed", "default"], {}, "default"),
             (["--model", "codex=gpt-6.2-astra"], {}, "ultrafast"),
