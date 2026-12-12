@@ -1,0 +1,125 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import { collectStatus, getJson, getMcpTools, parseArgs, parseMcpPayload, renderText } from "./public-status.mjs";
+
+function jsonResponse(value, status = 200) {
+  return Response.json(value, { status });
+}
+
+const mcpUrl = "https://api.example.test/mcp";
+const ladderUrl = "https://api.example.test/ladder";
+const profileUrl = "https://api.example.test/profile";
+
+test("arguments validate MCP, documents, limits and credential-free URLs", () => {
+  assert.deepEqual(parseArgs([
+    "--mcp", mcpUrl,
+    "--document", ladderUrl, "--entries", "entries",
+    "--document", profileUrl,
+    "--limit", "2", "--json",
+  ]), {
+    mcp: mcpUrl,
+    documents: [
+      { url: ladderUrl, entries: "entries" },
+      { url: profileUrl, entries: null },
+    ],
+    json: true,
+    limit: 2,
+    help: false,
+  });
+  assert.throws(() => parseArgs(["--limit", "0"]), /--limit/);
+  assert.throws(() => parseArgs(["--limit", "21"]), /--limit/);
+  assert.throws(() => parseArgs(["--limit", "1.5"]), /--limit/);
+  assert.throws(() => parseArgs(["--mcp", "ftp://example.test"]), /HTTP/);
+  assert.throws(() => parseArgs(["--mcp", "https://user:pass@example.test"]), /credentials/);
+  assert.throws(() => parseArgs(["--entries", "entries"]), /preceding --document/);
+  assert.throws(() => parseArgs(["--unknown"]), /--unknown|Unknown argument/);
+});
+
+test("HTTP JSON reads reject upstream errors", async () => {
+  await assert.rejects(
+    getJson(ladderUrl, { fetchImpl: async () => jsonResponse({ error: "down" }, 503) }),
+    /HTTP 503/,
+  );
+});
+
+test("MCP parser accepts JSON and the last SSE data frame", () => {
+  assert.deepEqual(parseMcpPayload('{"result":{"tools":[]}}'), { result: { tools: [] } });
+  const payload = parseMcpPayload('event: message\ndata: {"result":{"tools":[{"name":"first"}]}\n\ndata: {"result":{"tools":[{"name":"second"}]}}\n');
+  assert.equal(payload.result.tools[0].name, "second");
+  assert.throws(() => parseMcpPayload("not-json"), /neither JSON nor an SSE data frame/);
+});
+
+test("generic inspection combines MCP tools and bounded JSON documents without writes", async () => {
+  const calls = [];
+  const fetchImpl = async (url, options = {}) => {
+    calls.push({ url: String(url), options });
+    if (String(url) === mcpUrl) {
+      return new Response('data: {"result":{"tools":[{"name":"get_started"},{"name":"get_ladder"}]}}\n\n', {
+        status: 200,
+        headers: { "content-type": "text/event-stream" },
+      });
+    }
+    if (String(url) === ladderUrl) {
+      return jsonResponse({
+        snapshot_at: 123,
+        entries: [
+          { rank: 1, bot: "alpha", rating: 1201 },
+          { rank: 2, bot: "beta", rating: 1202 },
+        ],
+      });
+    }
+    if (String(url) === profileUrl) {
+      return jsonResponse({ name: "house-starter", activeVersion: "starter-3", games: 10 });
+    }
+    throw new Error(`Unexpected URL ${url}`);
+  };
+
+  const status = await collectStatus({
+    mcp: mcpUrl,
+    documents: [
+      { url: ladderUrl, entries: "entries" },
+      { url: profileUrl, entries: null },
+    ],
+    limit: 1,
+    fetchImpl,
+  });
+  assert.equal(status.source, mcpUrl);
+  assert.deepEqual(status.mcp_tools, ["get_started", "get_ladder"]);
+  assert.equal(status.documents.length, 2);
+  assert.equal(status.documents[0].data.length, 1);
+  assert.equal(status.documents[0].data[0].bot, "alpha");
+  assert.equal(status.documents[1].data.activeVersion, "starter-3");
+  assert.ok(calls.every((call) => call.options.method !== "POST" || String(call.url) === mcpUrl));
+  assert.ok(calls.every((call) => call.options.headers["User-Agent"].includes("readonly")));
+  assert.match(renderText(status), /#1|alpha/);
+  assert.match(renderText(status), /starter-3/);
+});
+
+test("MCP failures are not converted into an empty successful tool list", async () => {
+  const fetchImpl = async () => jsonResponse({ error: { message: "unsupported" } });
+  await assert.rejects(getMcpTools(mcpUrl, { fetchImpl }), /unsupported/);
+});
+
+test("a missing entries array fails closed instead of producing a successful document", async () => {
+  const fetchImpl = async (url) => {
+    if (String(url) === mcpUrl) return new Response('data: {"result":{"tools":[{"name":"get_ladder"}]}}\n\n', { status: 200 });
+    return jsonResponse({ notEntries: [] });
+  };
+  await assert.rejects(
+    collectStatus({ mcp: mcpUrl, documents: [{ url: ladderUrl, entries: "entries" }], fetchImpl }),
+    /no array at entries/,
+  );
+});
+
+test("a legitimate empty entries array remains a valid bounded document", async () => {
+  const fetchImpl = async (url) => {
+    if (String(url) === mcpUrl) return new Response('data: {"result":{"tools":[{"name":"get_ladder"}]}}\n\n', { status: 200 });
+    return jsonResponse({ snapshot_at: 123, entries: [] });
+  };
+  const status = await collectStatus({
+    mcp: mcpUrl,
+    documents: [{ url: ladderUrl, entries: "entries" }],
+    fetchImpl,
+  });
+  assert.deepEqual(status.documents[0].data, []);
+});
