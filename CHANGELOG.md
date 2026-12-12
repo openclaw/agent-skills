@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Allow exact-branch cross-platform validation when a fork event does not start the normal checks.
+
 - Refresh pinned Node setup and CodeQL actions and Codex sandbox tooling while retaining the Python 3.10 optional-dependency floor.
 
 - Keep raw Codex events out of failure diagnostics and preserve structured errors behind long warnings. Thanks @igorzaika. (#424)

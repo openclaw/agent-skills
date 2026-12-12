@@ -194,6 +194,10 @@ belong inside that skill's `scripts/` directory.
 
 ## Validate
 
+Maintainers can qualify an exact branch through the same cross-platform CI with
+`gh workflow run validate.yml --ref <branch>`; pull requests and main pushes keep
+their automatic validation triggers.
+
 Development checks use Python 3.14 and Node.js 26, matching CI. Install the
 development dependencies once, then run the shared check command:
 
