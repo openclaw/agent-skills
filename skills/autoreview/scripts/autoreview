@@ -6543,7 +6543,39 @@ def codex_subscription_login_missing(repo: Path, codex_bin: str, cwd: Path) -> b
     return "not logged in" in output or (result.returncode == 1 and not output)
 
 
-def codex_stdout_error_summary(stdout: str, *, max_chars: int = 2000) -> str:
+def _bound_codex_display_tail(
+    text: str,
+    limit: int,
+    secret: str | None = None,
+) -> str:
+    if limit <= 0 or not text:
+        return ""
+    cleaned = redact_proxy_credentials(redact_codex_route_secret(text, secret))
+    truncated = len(cleaned) > limit
+    sample = cleaned[-limit:] if truncated else cleaned
+    escaped_tokens = [display_escape(char, 10, multiline=True) for char in sample]
+    if not truncated and sum(len(token) for token in escaped_tokens) <= limit:
+        return "".join(escaped_tokens)
+    prefix = "...[truncated]\n"
+    use_prefix = limit > len(prefix)
+    budget = limit - len(prefix) if use_prefix else limit
+    kept: list[str] = []
+    used = 0
+    for token in reversed(escaped_tokens):
+        if used + len(token) > budget:
+            break
+        kept.append(token)
+        used += len(token)
+    kept.reverse()
+    return (prefix if use_prefix else "") + "".join(kept)
+
+
+def codex_stdout_error_summary(
+    stdout: str,
+    *,
+    max_chars: int = 2000,
+    secret: str | None = None,
+) -> str:
     text = (stdout or "").strip()
     if not text:
         return ""
@@ -6568,24 +6600,48 @@ def codex_stdout_error_summary(stdout: str, *, max_chars: int = 2000) -> str:
             msg = err.get("message") if isinstance(err, dict) else event.get("message")
             if isinstance(msg, str) and msg.strip():
                 extracted.append(msg.strip())
-    if extracted:
-        summary = "\n".join(dict.fromkeys(extracted))
-        return summary[-max_chars:] if len(summary) > max_chars else summary
-    return text[-max_chars:] if len(text) > max_chars else text
+    if not extracted:
+        return ""
+    summary = "\n".join(dict.fromkeys(extracted))
+    return _bound_codex_display_tail(summary, max_chars, secret)
 
 
 def codex_failure_detail(
     result: subprocess.CompletedProcess[str],
     secret: str | None = None,
+    *,
+    max_chars: int = 3800,
 ) -> str:
-    stderr = (result.stderr or "").strip()
-    stdout_summary = codex_stdout_error_summary(result.stdout or "")
-    parts: list[str] = []
-    if stderr:
-        parts.append(stderr)
-    if stdout_summary and stdout_summary not in stderr:
-        parts.append(f"stdout: {stdout_summary}" if stderr else stdout_summary)
-    return redact_codex_route_secret("\n".join(parts), secret)
+    stderr_raw = (result.stderr or "").strip()
+    stdout_raw = result.stdout or ""
+    if stderr_raw:
+        stdout_limit = min(2000, max(0, (max_chars * 2) // 3))
+        stdout_summary = codex_stdout_error_summary(
+            stdout_raw, max_chars=stdout_limit, secret=secret,
+        )
+        if not stdout_summary:
+            return _bound_codex_display_tail(stderr_raw, max_chars, secret)
+        stdout_part = f"stdout: {stdout_summary}"
+        stderr_budget = max_chars - len(stdout_part) - 1
+        bounded_stderr = _bound_codex_display_tail(stderr_raw, stderr_budget, secret)
+        if not bounded_stderr:
+            return _bound_codex_display_tail(stdout_part, max_chars)
+        if stdout_summary in bounded_stderr:
+            return bounded_stderr
+        return f"{bounded_stderr}\n{stdout_part}"
+
+    stdout_limit = min(2000, max_chars)
+    stdout_summary = codex_stdout_error_summary(
+        stdout_raw, max_chars=stdout_limit, secret=secret,
+    )
+    if stdout_summary:
+        return stdout_summary
+    stdout_stripped = stdout_raw.strip()
+    if stdout_stripped and not any(
+        line.strip().startswith("{") for line in stdout_stripped.splitlines()
+    ):
+        return _bound_codex_display_tail(stdout_stripped, stdout_limit, secret)
+    return ""
 
 
 def codex_failure_category(result: subprocess.CompletedProcess[str]) -> str:
@@ -6857,13 +6913,14 @@ def run_codex(args: argparse.Namespace, repo: Path, prompt: str) -> str:
                         result=result,
                     )
                 secret = getattr(route, "bearer_token", None)
-                detail = codex_failure_detail(result, secret)
                 if primary_failure is not None:
-                    primary_detail = codex_failure_detail(primary_failure, secret)
+                    primary_detail = codex_failure_detail(primary_failure, secret, max_chars=1850)
+                    detail = codex_failure_detail(result, secret, max_chars=1850)
                     raise ReviewerUnavailable(
                         f"codex engine failed with primary model ({primary_failure.returncode})\n{primary_detail}\n"
                         f"codex fallback model failed ({result.returncode})\n{detail}", result=result,
                     )
+                detail = codex_failure_detail(result, secret)
                 raise ReviewerUnavailable(f"codex engine failed ({result.returncode})\n{detail}", result=result)
     finally:
         schema_path.unlink(missing_ok=True)

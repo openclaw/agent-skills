@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- Refresh pinned Node setup and CodeQL actions and Codex sandbox tooling while retaining the Python 3.10 optional-dependency floor.
+
+- Keep raw Codex events out of failure diagnostics and preserve structured errors behind long warnings. Thanks @igorzaika. (#424)
+- Require task-owned allocation evidence before lease cleanup; refusal messages may identify another caller's lease. Thanks @daniel-lxs. (#433)
+
 ## 0.9.0 - 2026-12-09
 
 **Highlights:** Review committed SQL gzip changes, preserve Codex credential refreshes, and safely handle workspace-owned temporary storage.
