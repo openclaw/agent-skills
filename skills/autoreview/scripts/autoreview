@@ -6333,6 +6333,10 @@ SAFE_CODEX_CONFIG_KEYS = {
 }
 
 
+def codex_standard_tier_fallback(args: argparse.Namespace, tier: str) -> bool:
+    return getattr(args, "model", None) == "gpt-6.3-astra" and tier.strip().strip("\"'").lower() in {"ultrafast", "flex"}
+
+
 def codex_config_overrides(args: argparse.Namespace) -> list[str]:
     raw = list(getattr(args, "codex_config", None) or [])
     if not raw:
@@ -6351,6 +6355,8 @@ def codex_config_overrides(args: argparse.Namespace) -> list[str]:
                 f"unsafe Codex config override refused: {key}; "
                 "only model/response tuning, bounded input size and validated provider selection are allowed"
             )
+        if key == "service_tier" and codex_standard_tier_fallback(args, value):
+            item = 'service_tier="default"'
         if key == "app_server.max_input_text_chars":
             value = value.strip()
             if not re.fullmatch(r"[1-9][0-9]{0,6}", value) or int(value) > CODEX_MAX_INPUT_TEXT_CHARS:
@@ -6380,6 +6386,8 @@ def codex_speed_override(args: argparse.Namespace) -> str | None:
     speed = speed.strip().lower()
     if speed not in CODEX_SPEEDS:
         raise SystemExit(f"invalid Codex speed: {speed} (valid: {', '.join(CODEX_SPEEDS)})")
+    if codex_standard_tier_fallback(args, speed):
+        speed = "default"
     return f'service_tier="{speed}"'
 
 
@@ -8355,7 +8363,7 @@ def parse_args() -> argparse.Namespace:
         action="append",
         help="Model override or engine=model. Repeatable. Defaults: codex=gpt-6.2-sol with an access-only gpt-6.1-sol retry, claude=claude-fable-5, amp=openai/gpt-5.6-sol.",
     )
-    parser.add_argument("--thinking", action="append", help="Thinking/effort override or engine=level. Repeatable. Codex: none, minimal, low, medium, high, xhigh, max; gpt-6-sol and gpt-6-luna exclude minimal; gpt-6.1-sol, gpt-6-astra, gpt-6.2-sol, and gpt-6.2-astra require low through max. Claude: low, medium, high, xhigh, max. Amp: none, low, medium, high, xhigh, max. Pi: off, minimal, low, medium, high, xhigh.")
+    parser.add_argument("--thinking", action="append", help="Thinking/effort override or engine=level. Repeatable. Codex: none, minimal, low, medium, high, xhigh, max; gpt-6-sol and gpt-6-luna exclude minimal; gpt-6.1-sol, gpt-6-astra, gpt-6.2-sol, gpt-6.2-astra, and gpt-6.3-astra require low through max. Claude: low, medium, high, xhigh, max. Amp: none, low, medium, high, xhigh, max. Pi: off, minimal, low, medium, high, xhigh.")
     parser.add_argument(
         "--fallback-model",
         action="append",
@@ -8783,8 +8791,11 @@ def reviewer_args(args: argparse.Namespace) -> list[argparse.Namespace]:
         fallback_model = None
     thinking_levels = THINKING_LEVELS_BY_ENGINE[engine]
     thinking_target = engine
-    if engine == "codex" and model in {"gpt-6.1-sol", "gpt-6-astra", "gpt-6.2-sol", "gpt-6.2-astra", "gpt-6-sol", "gpt-6-luna"}:
-        thinking_levels = thinking_levels - ({"none", "minimal"} if model in {"gpt-6.1-sol", "gpt-6-astra", "gpt-6.2-sol", "gpt-6.2-astra"} else {"minimal"})
+    if engine == "codex" and model in {"gpt-6.1-sol", "gpt-6-astra", "gpt-6.2-sol", "gpt-6.2-astra", "gpt-6.3-astra"}:
+        thinking_levels = thinking_levels - {"none", "minimal"}
+    elif engine == "codex" and model in {"gpt-6-sol", "gpt-6-luna"}:
+        thinking_levels = thinking_levels - {"minimal"}
+    if thinking_levels != THINKING_LEVELS_BY_ENGINE[engine]:
         thinking_target = f"{engine} model {model}"
     if thinking and thinking not in thinking_levels:
         valid = ", ".join(sorted(thinking_levels)) or "none"

@@ -1944,10 +1944,34 @@ class AutoreviewCompatibilityTests(unittest.TestCase):
                 reviewer = AUTOREVIEW.reviewer_args(AUTOREVIEW.parse_args())[0]
                 self.assertEqual(AUTOREVIEW.codex_speed_override(reviewer), expected)
 
+    def test_astra_63_codex_tier_falls_back_for_unsupported_speeds(self) -> None:
+        for flags, env, expected in (
+            ([], {}, "default"),
+            (["--codex-speed", "ultrafast"], {}, "default"),
+            ([], {"AUTOREVIEW_CODEX_SPEED": "ultrafast"}, "default"),
+            (["--codex-config", 'service_tier="ultrafast"'], {}, "default"),
+            ([], {"AUTOREVIEW_CODEX_CONFIG": "service_tier=ultrafast"}, "default"),
+            (["--codex-config", 'service_tier="flex"'], {}, "default"),
+            (["--codex-speed", "flex"], {}, "default"),
+            (["--codex-config", 'service_tier="fast"'], {}, "fast"),
+            (["--codex-speed", "fast"], {}, "fast"),
+            (["--codex-speed", "default"], {}, "default"),
+            (["--model", "codex=gpt-6.2-astra"], {}, "ultrafast"),
+        ):
+            argv = ["autoreview", "--model", "gpt-6.3-astra", *flags]
+            with self.subTest(flags=flags, env=env), mock.patch.dict(os.environ, env, clear=True), \
+                    mock.patch.object(sys, "argv", argv):
+                reviewer = AUTOREVIEW.reviewer_args(AUTOREVIEW.parse_args())[0]
+                overrides = AUTOREVIEW.codex_config_overrides(reviewer)
+                speed = AUTOREVIEW.codex_speed_override(reviewer)
+                if speed:
+                    overrides.append(speed)
+                self.assertEqual(overrides, [f'service_tier="{expected}"'])
+
     def test_sol_and_astra_reject_unsupported_effort_before_preparation(self) -> None:
         with tempfile.TemporaryDirectory(prefix="autoreview-invalid-effort.") as tempdir:
             for model, effort, source in itertools.product(
-                (None, "gpt-6.1-sol", "gpt-6-astra", "gpt-6.2-sol", "gpt-6.2-astra"),
+                (None, "gpt-6.1-sol", "gpt-6-astra", "gpt-6.2-sol", "gpt-6.2-astra", "gpt-6.3-astra"),
                 ("none", "minimal", "ultra"),
                 ("cli", "keyed-cli", "environment", "global-environment"),
             ):
@@ -1975,9 +1999,9 @@ class AutoreviewCompatibilityTests(unittest.TestCase):
                                      f"invalid thinking level for codex model {model or 'gpt-6.2-sol'}: {effort} "
                                      "(valid: high, low, max, medium, xhigh)")
 
-    def test_sol_62_and_astra_62_accept_supported_efforts(self) -> None:
+    def test_sol_and_astra_accept_supported_efforts(self) -> None:
         for model, effort in itertools.product(
-            ("gpt-6.2-sol", "gpt-6.2-astra"),
+            ("gpt-6.2-sol", "gpt-6.2-astra", "gpt-6.3-astra"),
             ("low", "medium", "high", "xhigh", "max"),
         ):
             with self.subTest(model=model, effort=effort), \
