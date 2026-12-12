@@ -2,14 +2,15 @@
 
 ## Unreleased
 
+## 0.9.1 - 2026-12-12
+
+**Highlights:** Autoreview now respects GPT-6.3 Astra's effort and speed limits. Security fixes keep raw Codex events out of failure diagnostics and protect other callers' leases during cleanup.
+
 - Validate GPT-6.3 Astra review effort before preparation and use Standard instead of unsupported Ultrafast or Flex, without changing the GPT-6.2 Sol default.
-
-- Allow exact-branch cross-platform validation when a fork event does not start the normal checks.
-
-- Refresh pinned Node setup and CodeQL actions and Codex sandbox tooling while retaining the Python 3.10 optional-dependency floor.
-
 - Keep raw Codex events out of failure diagnostics and preserve structured errors behind long warnings. Thanks @igorzaika. (#424)
 - Require task-owned allocation evidence before lease cleanup; refusal messages may identify another caller's lease. Thanks @daniel-lxs. (#433)
+- Allow exact-branch cross-platform validation when a fork event does not start the normal checks.
+- Refresh pinned Node setup and CodeQL actions and Codex sandbox tooling while retaining the Python 3.10 optional-dependency floor.
 
 ## 0.9.0 - 2026-12-09
 
