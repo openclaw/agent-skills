@@ -25,15 +25,16 @@ class NoAliasSafeLoader(yaml.SafeLoader):
 
 
 def load_frontmatter(text: str) -> tuple[dict[object, object] | None, str | None]:
-    if not text.startswith("---\n"):
+    normalized = text.removeprefix("\ufeff").replace("\r\n", "\n").replace("\r", "\n")
+    if not normalized.startswith("---\n"):
         return None, "missing YAML frontmatter"
 
-    close = re.search(r"^---[ \t]*$", text[4:], re.MULTILINE)
+    close = re.search(r"^---[ \t]*$", normalized[4:], re.MULTILINE)
     if close is None:
         return None, "unterminated YAML frontmatter"
 
     try:
-        data = yaml.load(text[4:4 + close.start()], Loader=NoAliasSafeLoader)
+        data = yaml.load(normalized[4:4 + close.start()], Loader=NoAliasSafeLoader)
     except yaml.YAMLError as error:
         return None, f"invalid YAML: {error}"
 

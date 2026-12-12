@@ -70,6 +70,38 @@ class ValidateSkillsTest(unittest.TestCase):
         )
         self.assertEqual(result.returncode, 0, result.stderr)
 
+    def test_crlf_frontmatter_is_valid(self) -> None:
+        result = self.run_validator(
+            {
+                "sample": (
+                    "---\r\n"
+                    "name: sample\r\n"
+                    "description: Example skill.\r\n"
+                    "---\r\n"
+                    "# Sample\r\n"
+                )
+            }
+        )
+
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stdout, "validated 1 skills\n")
+
+    def test_bom_frontmatter_is_valid(self) -> None:
+        result = self.run_validator(
+            {
+                "sample": (
+                    "\ufeff---\n"
+                    "name: sample\n"
+                    "description: Example skill.\n"
+                    "---\n"
+                    "# Sample\n"
+                )
+            }
+        )
+
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stdout, "validated 1 skills\n")
+
     def test_falsey_yaml_values_are_not_mappings(self) -> None:
         for value in ("false", "0", "[]", '""'):
             with self.subTest(value=value):
