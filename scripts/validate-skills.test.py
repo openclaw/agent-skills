@@ -22,7 +22,7 @@ class ValidateSkillsTest(unittest.TestCase):
             for name, content in (skills or {}).items():
                 skill_dir = repo / "skills" / name
                 skill_dir.mkdir(parents=True)
-                (skill_dir / "SKILL.md").write_text(content, encoding="utf-8")
+                (skill_dir / "SKILL.md").write_bytes(content.encode("utf-8"))
             return subprocess.run(
                 [sys.executable, str(repo / "scripts" / "validate-skills")],
                 check=False,
