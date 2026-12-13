@@ -440,6 +440,8 @@ class StageTests(unittest.TestCase):
         def launch(*a,**kw):
             proc=REAL_POPEN(*a,**kw); PROCESSES.append(proc); return proc
         stubs={'ensure_codex_isolation_supported':lambda *a:None,'safe_temp_root':lambda *a,**kw:self.root,
+               'resolve_command':lambda *a:sys.executable,
+               'codex_subscription_login_missing':lambda *a,**kw:False,
                'load_codex_inference_route':lambda *a:([], None),'prepare_codex_inference_config':lambda *a:[],
                'stage_codex_auth_helper':lambda *a:[],'prepare_codex_runtime_auth':lambda *a:False,
                'codex_command':command,'codex_model_access_failure':lambda *a:True,
@@ -625,6 +627,8 @@ class StageTests(unittest.TestCase):
                 stubs = {
                     'ensure_codex_isolation_supported': lambda *a: None,
                     'safe_temp_root': lambda *a, **kw: self.root,
+                    'resolve_command': lambda *a: sys.executable,
+                    'codex_subscription_login_missing': lambda *a, **kw: False,
                     'load_codex_inference_route': lambda *a: ([], None),
                     'prepare_codex_inference_config': lambda *a: [],
                     'stage_codex_auth_helper': lambda *a: [],
