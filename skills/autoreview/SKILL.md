@@ -149,7 +149,15 @@ dry runs because no supported private prompt-input channel exists; never bypass
 that refusal.
 
 - Default Codex auth: ChatGPT subscription; preserve only user auth settings.
-- Valid configured provider + `codex login status` reports no login (~10s timeout): skip subscription; probe error/timeout → subscription first; explicit provider → no probe.
+- A non-explicit Codex route runs `codex login status` with a 10-second limit. A
+  confirmed missing login selects the valid configured provider. Without that
+  provider or a supported credential environment, it reports
+  `reviewer_unavailable` before prompt transmission. Probe error/timeout →
+  subscription first. Explicit provider → no probe. `--codex-no-fallback`
+  still detects a missing login but never selects the configured provider.
+- Claude `auth status` confirms a missing login → `reviewer_unavailable` before
+  prompt transmission. Probe error, unsupported command or timeout → attempt the
+  configured Claude route.
 - Live auth failure → stop attempt fast. Retry pass once on operator's configured,
   validated named command-auth provider; print selected provider. No valid route → fail.
 - Subscription refuses the model for ChatGPT sign-in → same one-time retry, same model,
