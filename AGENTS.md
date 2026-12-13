@@ -14,6 +14,17 @@ Public shared skills for agent workflows.
 - Do not edit generated/vendor copies in downstream repos; update here, then sync.
 - Autoreview consumers use one shared installation and a Markdown entrypoint. Do not restore vendored autoreview implementations or tests.
 
+## Source comments
+
+Keep explanatory comments and prose documentation blocks out of source code.
+Put operating procedures in `SKILL.md` or a linked reference. Express
+invariants in code and tests.
+
+Preserve legal and third-party notices, tool directives, type tags and wording
+required by a verified external contract. Keep generated and vendored code,
+runtime strings, docstrings and fixtures intact. The catalog validator reads
+`name` and `description` from each skill's frontmatter.
+
 ## Layout
 
 - `skills/autoreview`: shared closeout/code-review helper.
