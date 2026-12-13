@@ -1864,6 +1864,13 @@ class AutoreviewExecutableDiscoveryTests(unittest.TestCase):
 
 
 class AutoreviewCompatibilityTests(unittest.TestCase):
+    def setUp(self) -> None:
+        login_probe = mock.patch.object(
+            AUTOREVIEW, "codex_subscription_login_missing", return_value=False,
+        )
+        login_probe.start()
+        self.addCleanup(login_probe.stop)
+
     def test_codex_web_search_selection_reaches_native_command(self) -> None:
         for flags, enabled in (([], True), (["--no-web-search"], False)):
             with self.subTest(enabled=enabled), mock.patch.dict(os.environ, {}, clear=True), \
@@ -2814,12 +2821,73 @@ class AutoreviewAuthFallbackTests(unittest.TestCase):
                 self.assertFalse(AUTOREVIEW.codex_subscription_login_missing(self.repo, "/codex", self.root))
                 self.assertEqual(out.getvalue() + err.getvalue(), "")
 
+    def test_codex_environment_auth_presence_uses_filtered_environment(self) -> None:
+        keys = ("AZURE_OPENAI_API_KEY", "CODEX_API_KEY", "OPENAI_API_KEY")
+        with mock.patch.dict(os.environ, {key: "" for key in keys}):
+            self.assertFalse(AUTOREVIEW.codex_environment_auth_present(
+                self.repo, "/codex",
+            ))
+        for key in keys:
+            with self.subTest(key=key), mock.patch.dict(os.environ, {
+                **{item: "" for item in keys}, key: "synthetic-credential",
+            }):
+                self.assertTrue(AUTOREVIEW.codex_environment_auth_present(
+                    self.repo, "/codex",
+                ))
+
+    def test_claude_login_probe_reports_only_confirmed_missing_login(self) -> None:
+        for returncode, payload, expected in (
+            (1, {"loggedIn": False, "authMethod": "none"}, True),
+            (0, {"loggedIn": False, "authMethod": "none"}, True),
+            (0, {"loggedIn": False, "authMethod": "error"}, False),
+            (0, {"loggedIn": True, "authMethod": "api_key"}, False),
+            (1, {"loggedIn": False}, False),
+            (1, {}, False),
+            (1, None, False),
+        ):
+            stdout = json.dumps(payload) if payload is not None else "{"
+            with self.subTest(returncode=returncode, payload=payload), \
+                    mock.patch.object(AUTOREVIEW.subprocess, "run", return_value=subprocess.CompletedProcess(
+                        [], returncode, stdout, "PRIVATE_SENTINEL",
+                    )) as probe, contextlib.redirect_stdout(io.StringIO()) as out, \
+                    contextlib.redirect_stderr(io.StringIO()) as err:
+                self.assertEqual(
+                    AUTOREVIEW.claude_login_missing(self.repo, "/claude", self.root),
+                    expected,
+                )
+                self.assertEqual(out.getvalue() + err.getvalue(), "")
+                self.assertEqual(
+                    probe.call_args.args,
+                    (["/claude", "auth", "status", "--json"],),
+                )
+                kwargs = probe.call_args.kwargs
+                self.assertEqual(kwargs["cwd"], self.root)
+                self.assertEqual(
+                    kwargs["env"],
+                    AUTOREVIEW.safe_engine_env(
+                        self.repo, [Path("/claude").parent], engine="claude",
+                    ),
+                )
+                self.assertEqual(kwargs["timeout"], 10)
+                self.assertEqual(kwargs["stdin"], subprocess.DEVNULL)
+
+    def test_claude_login_probe_errors_and_timeout_are_unknown(self) -> None:
+        for error in (
+            OSError("PRIVATE_SENTINEL"),
+            subprocess.TimeoutExpired(["/claude", "auth", "status", "--json"], 10),
+        ):
+            with self.subTest(error=type(error).__name__), \
+                    mock.patch.object(AUTOREVIEW.subprocess, "run", side_effect=error):
+                self.assertFalse(AUTOREVIEW.claude_login_missing(
+                    self.repo, "/claude", self.root,
+                ))
+
     def run_codex_attempts(
         self, failures: list[str], *, explicit: bool = False,
         login_missing: bool = False, configured: bool = True,
         credential_store: str = "file", inspect_attempt=None,
         no_fallback: bool = False, fallback_model: str | None = None,
-        failure_stdout: bool = False,
+        failure_stdout: bool = False, environment_auth: bool = False,
     ):
         if configured:
             self.configure_provider()
@@ -2867,6 +2935,7 @@ class AutoreviewAuthFallbackTests(unittest.TestCase):
         with mock.patch.object(AUTOREVIEW, "resolve_command", return_value=sys.executable), \
                 mock.patch.object(AUTOREVIEW, "ensure_codex_isolation_supported"), \
                 mock.patch.object(AUTOREVIEW, "codex_subscription_login_missing", return_value=login_missing) as probe, \
+                mock.patch.object(AUTOREVIEW, "codex_environment_auth_present", return_value=environment_auth), \
                 mock.patch.object(AUTOREVIEW, "load_codex_auth_fallback_route", wraps=AUTOREVIEW.load_codex_auth_fallback_route) as discover, \
                 mock.patch.object(AUTOREVIEW, "run_with_heartbeat", side_effect=run), \
                 contextlib.redirect_stderr(stderr):
@@ -2874,22 +2943,20 @@ class AutoreviewAuthFallbackTests(unittest.TestCase):
                 output = AUTOREVIEW.run_codex(args, self.repo, "same review input")
             except AUTOREVIEW.ReviewerUnavailable as exc:
                 output = str(exc)
-            self.assertEqual(probe.call_count, int(configured and not explicit and not no_fallback))
+            self.assertEqual(probe.call_count, int(not explicit))
             if probe.call_count:
                 self.assertEqual(probe.call_args.args[0], self.repo)
             if no_fallback:
                 discover.assert_not_called()
-        self.assertTrue(temporary_paths)
+        self.assertEqual(bool(temporary_paths), bool(commands))
         self.assertFalse(any(path.exists() for path in temporary_paths))
         return commands, stderr.getvalue(), output
 
-    def test_no_fallback_missing_login_keeps_initial_subscription_route(self) -> None:
-        commands, notice, output = self.run_codex_attempts(
+    def test_no_fallback_missing_login_stops_before_review(self) -> None:
+        commands, notice, _output = self.run_codex_attempts(
             [], login_missing=True, no_fallback=True,
         )
-        self.assertEqual(output, "clean")
-        self.assertEqual(len(commands), 1)
-        self.assertNotIn('model_provider="review_api"', commands[0])
+        self.assertEqual(commands, [])
         self.assertEqual(notice, "")
 
     def test_no_fallback_authentication_failure_never_reroutes(self) -> None:
@@ -3030,9 +3097,24 @@ class AutoreviewAuthFallbackTests(unittest.TestCase):
         self.assertNotIn('model_provider="review_api"', commands[0])
         self.assertEqual(notice, "")
 
-    def test_no_configured_provider_skips_login_probe(self) -> None:
+    def test_no_configured_provider_with_unknown_login_starts_subscription(self) -> None:
         commands, notice, output = self.run_codex_attempts([], configured=False)
         self.assertEqual(output, "clean")
+        self.assertEqual(len(commands), 1)
+        self.assertNotIn('model_provider="review_api"', commands[0])
+        self.assertEqual(notice, "")
+
+    def test_no_configured_provider_and_missing_login_stops_before_review(self) -> None:
+        commands, notice, _output = self.run_codex_attempts(
+            [], configured=False, login_missing=True,
+        )
+        self.assertEqual(commands, [])
+        self.assertEqual(notice, "")
+
+    def test_environment_auth_keeps_default_route_after_missing_login(self) -> None:
+        commands, notice, _output = self.run_codex_attempts(
+            [], configured=False, login_missing=True, environment_auth=True,
+        )
         self.assertEqual(len(commands), 1)
         self.assertNotIn('model_provider="review_api"', commands[0])
         self.assertEqual(notice, "")

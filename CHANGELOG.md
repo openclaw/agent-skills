@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Report a confirmed missing Codex or Claude login before starting the reviewer
+  process or sending the review prompt. Keep explicit providers, credential
+  environments and uncertain login checks on their existing routes.
+
 ## 0.9.1 - 2026-12-12
 
 **Highlights:** Autoreview now respects GPT-6.3 Astra's effort and speed limits. Security fixes keep raw Codex events out of failure diagnostics and protect other callers' leases during cleanup.
