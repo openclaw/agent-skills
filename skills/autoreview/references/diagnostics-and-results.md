@@ -8,6 +8,7 @@ Read for output-path edge cases, machine status, usage accounting, local stage o
 
 From the reviewed repository, run
 `python3 "$HOME/.agents/skills/autoreview/scripts/test-review-harness.py" --replay cases.json`.
+In PowerShell, use `test-review-harness.ps1 -Replay cases.json`.
 Supply a trusted local plan like this, replacing the example IDs with full commit IDs.
 
 ```json
@@ -29,9 +30,10 @@ fallback disabled. Each must fit one pass so different prompt lengths cannot
 split the patch differently. Replay never fetches or switches branches.
 
 Each pair prints both reviews and one JSON comparison. Expected strings stay
-out of the prompts. `caught` and `missed` use the same case-insensitive substring
-match as `--require-finding`. Inspect the findings for paraphrases and unrelated
-matches. Use an empty list for a control and check the finding count. Exit zero
+out of the prompts. `matched_text` and `unmatched_text` use the same case-insensitive
+substring check as `--require-finding`. A path alone can match, and a paraphrase
+can go unmatched. Read the findings to decide which defects each review caught.
+Use an empty list for a control and check the finding count. Exit zero
 means the comparisons completed. An unfinished or failed review stops the run
 without scoring that pair.
 

@@ -4,7 +4,6 @@ from __future__ import annotations
 import argparse
 import json
 import os
-import re
 import runpy
 import shutil
 import stat
@@ -139,35 +138,42 @@ def replay(path: Path, autoreview: Path) -> int:
             or not all(isinstance(plan[key], str) for key in ("old", "new"))
             or not isinstance(plan["cases"], dict) or not plan["cases"]):
         raise SystemExit("expected old and new prompt strings and a nonempty cases object")
+    helper = runpy.run_path(str(autoreview))
+    repo = helper["repo_root"]()
     for commit, expected in plan["cases"].items():
-        if not re.fullmatch(r"[0-9a-f]{40}(?:[0-9a-f]{24})?", commit):
+        if helper["validate_git_ref"](repo, commit, "commit", pin=True) != commit:
             raise SystemExit("each replay case requires a full commit ID")
         if not isinstance(expected, list) or not all(isinstance(s, str) and s.strip() for s in expected):
             raise SystemExit(f"{commit}: expected an array of nonempty finding substrings")
 
-    missing = runpy.run_path(str(autoreview))["missing_required_findings"]
     for commit, expected in plan["cases"].items():
         comparison = {}
         for variant in ("old", "new"):
             print(f"== {commit} {variant} ==", flush=True)
             with tempfile.TemporaryDirectory(prefix="autoreview-replay.") as directory:
                 output = Path(directory) / "report.json"
-                result = subprocess.run([
-                    sys.executable, str(autoreview), "--mode", "commit", "--commit", commit,
-                    "--engine", "codex", "--codex-no-fallback", "--no-web-search",
-                    "--max-priority", "P3", "--max-review-passes", "1",
-                    f"--prompt={plan[variant]}", "--json-output", str(output),
-                ])
-                if result.returncode not in (0, 1) or not output.is_file():
-                    print(f"{commit} {variant}: no complete review, comparison stopped", file=sys.stderr)
-                    return result.returncode or 1
+                previous = sys.argv
+                try:
+                    sys.argv = [
+                        str(autoreview), "--mode", "commit", "--commit", commit,
+                        "--engine", "codex", "--codex-no-fallback", "--no-web-search",
+                        "--max-priority", "P3", "--max-review-passes", "1",
+                        f"--prompt={plan[variant]}", "--json-output", str(output),
+                    ]
+                    status = helper["sanitized_main"]()
+                finally:
+                    sys.argv = previous
+                if status not in (0, 1) or not output.is_file():
+                    print(f"{commit} {variant}: incomplete review. Check the error above and rerun this case.",
+                          file=sys.stderr)
+                    return status or 1
                 report = json.loads(output.read_text(encoding="utf-8"))
-            missed = missing(report, expected)
+            unmatched = helper["missing_required_findings"](report, expected)
             comparison[variant] = {
                 "status": report["review_status"],
                 "findings": len(report["findings"]),
-                "caught": [s for s in expected if s not in missed],
-                "missed": missed,
+                "matched_text": [s for s in expected if s not in unmatched],
+                "unmatched_text": unmatched,
             }
         print(json.dumps({"commit": commit, **comparison}), flush=True)
     return 0
