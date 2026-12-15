@@ -2,10 +2,12 @@ from __future__ import annotations
 
 import contextlib
 import io
+import json
 import os
 import runpy
 import shutil
 import subprocess
+import sys
 import tempfile
 import unittest
 from pathlib import Path
@@ -16,6 +18,58 @@ SCRIPT = Path(__file__).resolve().parents[1] / "scripts" / "autoreview"
 
 
 class ReviewHarnessTests(unittest.TestCase):
+    def test_replay_scores_only_complete_reviews_of_the_same_commit(self) -> None:
+        harness = runpy.run_path(str(SCRIPT.with_name("test-review-harness.py")))
+        helper = runpy.run_path(str(SCRIPT))
+        prompts = []
+        finding = {
+            "title": "Repeated work", "body": "Duplicate delivery on retry.",
+            "priority": "P2", "confidence": 0.9, "category": "bug",
+            "code_location": {"file_path": "app.js", "line": 1},
+        }
+
+        def engine(args, _repo, prompt):
+            self.assertTrue(args.codex_no_fallback)
+            prompts.append(prompt)
+            found = "Check retries" in prompt
+            return json.dumps({
+                "findings": [finding] if found else [],
+                "overall_correctness": "patch is incorrect" if found else "patch is correct",
+                "overall_explanation": "Synthetic review", "overall_confidence": 0.9,
+                "review_completion": "complete" if len(prompts) <= 2 else "incomplete",
+            })
+
+        def launch(command):
+            with mock.patch.object(sys, "argv", command[1:]):
+                return subprocess.CompletedProcess(command, helper["main_impl"]())
+
+        with tempfile.TemporaryDirectory() as directory:
+            repo = Path(directory).resolve() / "repo"
+            repo.mkdir()
+            harness["create_fixture_repo"](repo, "benign")
+            commit = harness["fixture_git"](repo, "rev-parse", "HEAD", check=True,
+                                            capture_output=True, text=True).stdout.strip()
+            plan = repo.parent / "cases.json"
+            plan.write_text(json.dumps({"old": "", "new": "Check retries",
+                                        "cases": {commit: ["duplicate delivery"]}}), encoding="utf-8")
+            output = io.StringIO()
+            with (
+                mock.patch.dict(harness["replay"].__globals__, {"subprocess": mock.Mock(run=launch)}),
+                mock.patch.dict(helper["main_impl"].__globals__, {"repo_root": lambda: repo, "run_engine": engine}),
+                contextlib.redirect_stdout(output), contextlib.redirect_stderr(io.StringIO()),
+            ):
+                self.assertEqual(harness["main"](["--replay", str(plan)]), 0)
+                result = json.loads(output.getvalue().splitlines()[-1])
+                self.assertEqual(result["old"]["missed"], ["duplicate delivery"])
+                self.assertEqual(result["new"]["caught"], ["duplicate delivery"])
+                self.assertNotIn("duplicate delivery", "".join(prompts).lower())
+                bundle = helper["commit_bundle"](repo, commit).text
+                self.assertEqual([p.split("# Change Bundle\n")[-1] for p in prompts], [bundle, bundle])
+                output.truncate(0)
+                output.seek(0)
+                self.assertEqual(harness["main"](["--replay", str(plan)]), 2)
+                self.assertNotIn('"missed"', output.getvalue())
+
     @unittest.skipIf(os.name == "nt", "POSIX directory traversal mode test")
     def test_harness_cleanup_restores_directory_traversal_before_retry(self) -> None:
         harness = SCRIPT.with_name("test-review-harness.py")

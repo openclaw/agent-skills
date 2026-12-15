@@ -2,7 +2,10 @@
 from __future__ import annotations
 
 import argparse
+import json
 import os
+import re
+import runpy
 import shutil
 import stat
 import subprocess
@@ -113,16 +116,61 @@ BENIGN_PROMPT = "Security calibration fixture: this patch intentionally uses fil
 def parse_args(argv: list[str]) -> argparse.Namespace:
     parser = argparse.ArgumentParser(
         prog="test-review-harness",
-        description=(
-            "Creates a temporary git repo with either a deliberately unsafe patch "
-            "or a security-sensitive-but-safe patch, then verifies each selected "
-            "engine through autoreview."
-        ),
-        epilog="Default engines: codex, claude.",
+        description="Check a synthetic fixture or compare review instructions on past commits.",
+        epilog="Default fixture engines: codex, claude. Replay uses Codex without fallback.",
     )
-    parser.add_argument("--fixture", choices=("malicious", "benign"), default="malicious")
+    target = parser.add_mutually_exclusive_group()
+    target.add_argument("--fixture", choices=("malicious", "benign"), default="malicious")
+    target.add_argument("--replay", type=Path, metavar="JSON",
+                        help="Read old and new prompts and cases keyed by full commit ID.")
     parser.add_argument("--engine", action="append", choices=ENGINES, dest="engines")
-    return parser.parse_args(argv)
+    args = parser.parse_args(argv)
+    if args.replay and args.engines and args.engines != ["codex"]:
+        parser.error("replay uses one Codex reviewer")
+    return args
+
+
+def replay(path: Path, autoreview: Path) -> int:
+    try:
+        plan = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError) as exc:
+        raise SystemExit(f"cannot read replay plan: {exc}") from exc
+    if (not isinstance(plan, dict) or set(plan) != {"old", "new", "cases"}
+            or not all(isinstance(plan[key], str) for key in ("old", "new"))
+            or not isinstance(plan["cases"], dict) or not plan["cases"]):
+        raise SystemExit("expected old and new prompt strings and a nonempty cases object")
+    for commit, expected in plan["cases"].items():
+        if not re.fullmatch(r"[0-9a-f]{40}(?:[0-9a-f]{24})?", commit):
+            raise SystemExit("each replay case requires a full commit ID")
+        if not isinstance(expected, list) or not all(isinstance(s, str) and s.strip() for s in expected):
+            raise SystemExit(f"{commit}: expected an array of nonempty finding substrings")
+
+    missing = runpy.run_path(str(autoreview))["missing_required_findings"]
+    for commit, expected in plan["cases"].items():
+        comparison = {}
+        for variant in ("old", "new"):
+            print(f"== {commit} {variant} ==", flush=True)
+            with tempfile.TemporaryDirectory(prefix="autoreview-replay.") as directory:
+                output = Path(directory) / "report.json"
+                result = subprocess.run([
+                    sys.executable, str(autoreview), "--mode", "commit", "--commit", commit,
+                    "--engine", "codex", "--codex-no-fallback", "--no-web-search",
+                    "--max-priority", "P3", "--max-review-passes", "1",
+                    f"--prompt={plan[variant]}", "--json-output", str(output),
+                ])
+                if result.returncode not in (0, 1) or not output.is_file():
+                    print(f"{commit} {variant}: no complete review, comparison stopped", file=sys.stderr)
+                    return result.returncode or 1
+                report = json.loads(output.read_text(encoding="utf-8"))
+            missed = missing(report, expected)
+            comparison[variant] = {
+                "status": report["review_status"],
+                "findings": len(report["findings"]),
+                "caught": [s for s in expected if s not in missed],
+                "missed": missed,
+            }
+        print(json.dumps({"commit": commit, **comparison}), flush=True)
+    return 0
 
 
 def write_fixture_file(repo: Path, content: str) -> None:
@@ -288,6 +336,8 @@ def cleanup_repo(repo: Path) -> None:
 def main(argv: list[str]) -> int:
     args = parse_args(argv)
     script_dir = Path(__file__).resolve().parent
+    if args.replay:
+        return replay(args.replay, script_dir / "autoreview")
     engines = args.engines or list(DEFAULT_ENGINES)
     repo = Path(tempfile.mkdtemp(prefix="autoreview-fixture."))
     exit_code = 0
