@@ -88,7 +88,6 @@ def main(argv: list[str] | None = None) -> int:
 
     target_root = Path(args.target).expanduser().absolute()
     sources = [skills_root.resolve(), *(skills_root.joinpath(name).resolve() for name in available)]
-    # Resolved paths can still have different spellings on case-insensitive filesystems.
     source_ids = path_identities(sources)
     source_ancestor_ids = path_identities({parent for source in sources for parent in source.parents})
     for name in selected:
@@ -96,7 +95,6 @@ def main(argv: list[str] | None = None) -> int:
         target = target_root / name
         if not target.is_symlink() and same_real_path(source, target):
             continue
-        # Resolve the parent, not the entry: --force replaces a symlink itself.
         entry = target.parent.resolve() / target.name
         entry_id = path_identity(entry)
         if (entry_id in source_ids or entry_id in source_ancestor_ids
