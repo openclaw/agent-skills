@@ -23,7 +23,7 @@ class ReviewHarnessTests(unittest.TestCase):
         prompts = []
         revised = "Check retries " + "x" * (150 * 1024)
         finding = {
-            "title": "Repeated work", "body": "Duplicate delivery on retry.",
+            "title": "Duplicate café orders", "body": 'Clicking "Send again" repeats the delivery.',
             "priority": "P2", "confidence": 0.9, "category": "bug",
             "code_location": {"file_path": "app.js", "line": 1},
         }
@@ -46,7 +46,8 @@ class ReviewHarnessTests(unittest.TestCase):
             commit = harness["fixture_git"](repo, "rev-parse", "HEAD", check=True,
                                             capture_output=True, text=True).stdout.strip()
             plan = repo.parent / "cases.json"
-            cases = {commit: ["duplicate delivery"]}
+            expected = ["café", '"send again"']
+            cases = {commit: expected}
             inputs = {"old": "", "new": revised, "cases": cases}
             plan.write_text(json.dumps(inputs), encoding="utf-8")
             output = io.StringIO()
@@ -57,9 +58,10 @@ class ReviewHarnessTests(unittest.TestCase):
             ):
                 self.assertEqual(harness["main"](["--replay", str(plan)]), 0)
                 result = json.loads(output.getvalue().splitlines()[-1])
-                self.assertEqual(result["old"]["unmatched_text"], ["duplicate delivery"])
-                self.assertEqual(result["new"]["matched_text"], ["duplicate delivery"])
-                self.assertNotIn("duplicate delivery", "".join(prompts).lower())
+                self.assertEqual(result["old"]["unmatched_text"], expected)
+                self.assertEqual(result["new"]["matched_text"], expected)
+                for text in expected:
+                    self.assertNotIn(text, "".join(prompts).lower())
                 bundle = helper["commit_bundle"](repo, commit).text
                 self.assertEqual([p.split("# Change Bundle\n")[-1] for p in prompts], [bundle, bundle])
                 output.truncate(0)

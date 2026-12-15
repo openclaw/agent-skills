@@ -168,7 +168,15 @@ def replay(path: Path, autoreview: Path) -> int:
                           file=sys.stderr)
                     return status or 1
                 report = json.loads(output.read_text(encoding="utf-8"))
-            unmatched = helper["missing_required_findings"](report, expected)
+            fields = [
+                text.casefold()
+                for finding in report["findings"]
+                for text in (
+                    finding["title"], finding["body"], finding["code_location"]["file_path"],
+                    finding["priority"], finding["category"],
+                )
+            ]
+            unmatched = [s for s in expected if not any(s.casefold() in field for field in fields)]
             comparison[variant] = {
                 "status": report["review_status"],
                 "findings": len(report["findings"]),

@@ -30,9 +30,10 @@ fallback disabled. Each must fit one pass so different prompt lengths cannot
 split the patch differently. Replay never fetches or switches branches.
 
 Each pair prints both reviews and one JSON comparison. Expected strings stay
-out of the prompts. `matched_text` and `unmatched_text` use the same case-insensitive
-substring check as `--require-finding`. A path alone can match, and a paraphrase
-can go unmatched. Read the findings to decide which defects each review caught.
+out of the prompts. Replay checks each substring against the decoded title,
+body, file path, priority and category of each finding, ignoring case.
+`matched_text` can include a path alone, and `unmatched_text` can include a
+paraphrase. Read the findings to decide which defects each review caught.
 Use an empty list for a control and check the finding count. Exit zero
 means the comparisons completed. An unfinished or failed review stops the run
 without scoring that pair.
