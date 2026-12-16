@@ -69,6 +69,12 @@ See [GPT-6.1 Sol](https://developers.openai.com/api/docs/models/gpt-6.1-sol),
 and [Codex reasoning modes](https://learn.chatgpt.com/docs/models#know-when-to-use-max-or-ultra).
 
 Default: ChatGPT subscription; preserve only user authentication settings.
+Before a non-explicit Codex route starts, AutoReview runs the CLI's bounded
+`login status` check. A confirmed missing subscription login selects the valid
+configured provider. Without that provider or a supported API credential in the
+review environment, AutoReview reports `reviewer_unavailable` before it sends the
+prompt. A failed, unsupported or timed-out status check leaves authentication
+unknown and starts the selected route. An explicit provider skips this check.
 File authentication requires permission to create a symlink in the private
 runtime home (on Windows, enable Developer Mode or grant symlink permission).
 The link lets Codex atomically save sign-ins and refreshed credentials to the
@@ -184,6 +190,11 @@ Profile settings remain ignored. Force configured route before subscription atte
 | Claude          | CLI 2.1.169+; safe mode with web-only tools                                                           |
 | Amp             | `AMP_API_KEY` for a plugin-free account; local POSIX execution, no custom endpoint or cloud/orb agent |
 | Pi              | CLI 0.79.0+; configured model; no tools or project resources                                          |
+
+Before a Claude review starts, AutoReview runs the CLI's bounded `auth status`
+check in the same filtered environment. A confirmed missing login reports
+`reviewer_unavailable` before prompt transmission. A failed, unsupported or
+timed-out status check leaves authentication unknown and starts the selected route.
 
 - `--engine kimi`: recognized, refused for reviews + `--dry-run` before any Kimi
   process, configuration read, or authentication setup.

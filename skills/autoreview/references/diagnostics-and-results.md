@@ -87,7 +87,8 @@ without scoring that pair.
 - `--status-output /outside/repo/status.json`: versioned outcome; validated
   `--json-output` report format unchanged. Completed status values:
   `scoped-clean`, `findings`, `filtered`, `incorrect`, `incomplete`.
-- Launched reviewer fails or returns invalid output: `reviewer_unavailable` (exit 1).
+- Confirmed missing engine authentication, a reviewer failure or invalid output:
+  `reviewer_unavailable` (exit 1).
 - A handled signal while configuring or running reviewers publishes `interrupted`,
   with `reason: interrupted`,
   `report_produced: false`, `signal_number`, and exit code `128 + signal_number`.
@@ -113,7 +114,8 @@ without scoring that pair.
 - Runtime validation: Amp post-launch isolation attestation/private-result check
   refused output, not transient-provider failure.
 - `reviewer_exit_code`: retained last process code (possibly zero for rejected
-  output), otherwise null. `timed_out`: helper's deadline, not merely process exit 124.
+  output). It is null when authentication preflight stops before reviewer startup.
+  `timed_out`: helper's deadline, not merely process exit 124.
 - Inspect status independently of `--expect-findings` exit changes.
 
 - Unfinished assessment: keep validated observations with `incomplete`, exit 2,
@@ -131,9 +133,10 @@ without scoring that pair.
   old status before target selection.
 - Dry runs validate output paths but do not create, replace, or remove output files.
   Any existing status belongs to a prior invocation, not the dry run.
-- Preflight/pre-launch isolation refusals, source mutations, interruptions outside
-  reviewer execution, and output failures may produce no new status. Absence never
-  means a clean verdict.
+- Confirmed missing engine authentication publishes `reviewer_unavailable`.
+  Other preflight or pre-launch isolation refusals, source mutations,
+  interruptions outside reviewer execution, and output failures may produce no
+  new status. Absence never means a clean verdict.
 
 ## Preflight summary
 

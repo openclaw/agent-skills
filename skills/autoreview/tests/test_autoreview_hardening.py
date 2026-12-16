@@ -4034,9 +4034,10 @@ ready.with_suffix(".tmp").write_text(str(os.getpid()))
 ready.with_suffix(".tmp").replace(ready)
 time.sleep(60)
 ''')
-            # Empty homes and an inert CLI keep this process test offline and unauthenticated.
+            # Empty homes and an inert CLI keep this process test offline.
             env = {"PATH": os.environ.get("PATH", os.defpath), "HOME": str(root),
                    "USERPROFILE": str(root), "CODEX_HOME": str(root),
+                   "CODEX_API_KEY": "synthetic-test-credential",
                    # Without OS temp settings, macOS Python chooses shared /tmp
                    # and isolation refuses startup before this test can signal it.
                    "TMPDIR": str(root)}
@@ -7013,6 +7014,7 @@ else:
                 {
                     "ensure_claude_isolation_supported": lambda *_args: None,
                     "resolve_command": lambda *_args: "/usr/bin/claude",
+                    "claude_login_missing": lambda *_args: False,
                     "run_with_heartbeat": fake_run,
                     "safe_engine_env": lambda *_args, **_kwargs: {
                         "CLAUDE_CODE_DISABLE_AUTO_MEMORY": "1"
@@ -7029,6 +7031,33 @@ else:
                 "1",
             )
             self.assertEqual(observed["schema"], self.helper["PROVIDER_SCHEMA"])
+
+    def test_claude_missing_login_stops_before_review(self) -> None:
+        args = argparse.Namespace(
+            claude_allowed_tools=None,
+            claude_bin="claude",
+            fallback_model=None,
+            model=None,
+            stream_engine_output=False,
+            thinking=None,
+            tools=False,
+            web_search=False,
+        )
+        reviewer = mock.Mock()
+        with tempfile.TemporaryDirectory() as tempdir:
+            repo = init_repo(Path(tempdir))
+            with mock.patch.dict(
+                self.helper["run_claude"].__globals__,
+                {
+                    "ensure_claude_isolation_supported": lambda *_args: None,
+                    "resolve_command": lambda *_args: "/usr/bin/claude",
+                    "claude_login_missing": lambda *_args: True,
+                    "run_with_heartbeat": reviewer,
+                },
+            ), self.assertRaises(self.helper["ReviewerUnavailable"]) as caught:
+                self.helper["run_claude"](args, repo, "prompt")
+        self.assertEqual(caught.exception.reason, "engine_failed")
+        reviewer.assert_not_called()
 
     def test_codex_env_rejects_executable_dbus_transport(self) -> None:
         old = os.environ.copy()
@@ -8604,8 +8633,9 @@ os.execv(target, [str(target), *sys.argv[1:]])
                 json.loads(line)
                 for line in invocations.read_text(encoding="utf-8").splitlines()
             ]
-            self.assertEqual(len(run_invocations), len(probe_invocations) + 1)
+            self.assertEqual(len(run_invocations), len(probe_invocations) + 2)
             self.assertEqual(run_invocations[0]["argv"], ["--version"])
+            self.assertEqual(run_invocations[-2]["argv"], ["login", "status"])
             self.assertIn("exec", run_invocations[-1]["argv"])
 
             def normalized_runtime_env(invocation: dict[str, object]) -> dict[str, str]:
