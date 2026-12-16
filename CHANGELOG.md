@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Add `proof-video` for measured screenshot annotations and captioned video evidence.
+
 ## 0.9.1 - 2026-12-12
 
 **Highlights:** Autoreview now respects GPT-6.3 Astra's effort and speed limits. Security fixes keep raw Codex events out of failure diagnostics and protect other callers' leases during cleanup.
