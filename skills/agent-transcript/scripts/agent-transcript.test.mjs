@@ -273,6 +273,36 @@ test("line-limited sessions disclose omitted source content", () => {
   assert.match(output, /"sourceTruncated":true/);
 });
 
+test("invalid character limits fail without replacing the output", () => {
+  const dir = tempDir();
+  const session = path.join(dir, "session.jsonl");
+  const out = path.join(dir, "preview.md");
+  writeJsonl(session, [{ type: "user", message: { role: "user", content: "Sample dialogue" } }]);
+  fs.writeFileSync(out, "original");
+  for (const limit of [
+    ["--max-chars", "NaN"], ["--maxChars", "-1"], ["--max-chars", "1.5"],
+    ["--max-chars", "9007199254740992"], ["--max-chars", "1e3"], ["--max-chars"],
+    ["--max-chars", "2", "--max-chars", "3"], ["--entry-max-chars", "Infinity"], ["--entryMaxChars"], ["--max-chars", "1", "--maxChars", "2"],
+  ]) {
+    assert.throws(
+      () => run(["render", "--session", session, "--out", out, ...limit]),
+      (error) => error.status === 1 && error.stdout === "" && /requires a nonnegative integer supplied only once/.test(error.stderr),
+    );
+    assert.equal(fs.readFileSync(out, "utf8"), "original");
+  }
+});
+
+test("zero and positive character limits trim the dialogue", () => {
+  const session = path.join(tempDir(), "session.jsonl");
+  writeJsonl(session, [{ type: "user", message: { role: "user", content: "Sample dialogue" } }]);
+  const args = ["render", "--session", session];
+  assert.match(run(args), /Sample dialogue/);
+  const empty = run([...args, "--max-chars", "0"]);
+  assert.doesNotMatch(empty, /Sample dialogue/);
+  assert.match(empty, /transcript truncated to 0 chars/);
+  assert.match(run([...args, "--entryMaxChars", "6"]), /Sample\n\.\.\.\[truncated 9 chars\]/);
+});
+
 test("render rejects invalid and missing byte limits", () => {
   const dir = tempDir();
   const session = path.join(dir, "small.jsonl");

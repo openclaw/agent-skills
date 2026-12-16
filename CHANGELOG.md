@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Reject invalid transcript character limits before reading a session or replacing output.
 - Add `proof-video` for measured screenshot annotations and captioned video evidence.
 
 ## 0.9.1 - 2026-12-12
