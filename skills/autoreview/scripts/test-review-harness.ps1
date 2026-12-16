@@ -7,7 +7,9 @@ param(
     [string[]] $Engine,
 
     [Alias('h')]
-    [switch] $Help
+    [switch] $Help,
+
+    [string] $Replay
 )
 
 $ErrorActionPreference = 'Stop'
@@ -26,6 +28,10 @@ if ($Help) {
 
 if ($PSBoundParameters.ContainsKey('Fixture')) {
     $ForwardedArgs += @('--fixture', $Fixture)
+}
+
+if ($PSBoundParameters.ContainsKey('Replay')) {
+    $ForwardedArgs += @('--replay', $Replay)
 }
 
 if ($PSBoundParameters.ContainsKey('Engine')) {

@@ -4,6 +4,40 @@ Exit codes, result interpretation, finding decisions:
 [SKILL.md](../SKILL.md#diagnostics-and-results).
 Read for output-path edge cases, machine status, usage accounting, local stage observation.
 
+## Compare review instructions
+
+From the reviewed repository, run
+`python3 "$HOME/.agents/skills/autoreview/scripts/test-review-harness.py" --replay cases.json`.
+In PowerShell, use `test-review-harness.ps1 -Replay cases.json`.
+Supply a trusted local plan like this, replacing the example IDs with full commit IDs.
+
+```json
+{
+  "old": "",
+  "new": "Trace what the next user action sees while background work is pending.",
+  "cases": {
+    "0123456789abcdef0123456789abcdef01234567": ["duplicate delivery"],
+    "abcdef0123456789abcdef0123456789abcdef01": []
+  }
+}
+```
+
+Use a squash or individual commit with its parent available locally. For a known
+miss, pick the revision before the fix. Commit mode includes the commit message.
+Check it for spoilers. An empty prompt uses the stock instructions. Each case
+runs both additional prompts through Codex at P0–P3 with web search and helper
+fallback disabled. Each must fit one pass so different prompt lengths cannot
+split the patch differently. Replay never fetches or switches branches.
+
+Each pair prints both reviews and one JSON comparison. Expected strings stay
+out of the prompts. Replay checks each substring against the decoded title,
+body, file path, priority and category of each finding, ignoring case.
+`matched_text` can include a path alone, and `unmatched_text` can include a
+paraphrase. Read the findings to decide which defects each review caught.
+Use an empty list for a control and check the finding count. Exit zero
+means the comparisons completed. An unfinished or failed review stops the run
+without scoring that pair.
+
 ## Local stage diagnostic
 
 - Observe first streamed Codex process: `--engine-stage-dir /outside/repo/fresh-private-directory`
