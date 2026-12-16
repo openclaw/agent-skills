@@ -51,8 +51,13 @@ function asArray(value) {
   return Array.isArray(value) ? value : [value];
 }
 
-function optionNumber(options, camelName, kebabName, fallback) {
-  const value = options[camelName] ?? options[kebabName] ?? fallback;
+function characterLimit(options, camelName, kebabName, fallback) {
+  const value = options[camelName] ?? options[kebabName];
+  if (value === undefined) return fallback;
+  if (typeof value !== "string" || !/^\d+$/.test(value) || !Number.isSafeInteger(Number(value)) ||
+      (options[camelName] !== undefined && options[kebabName] !== undefined)) {
+    throw new Error(`--${kebabName} requires a nonnegative integer supplied only once`);
+  }
   return Number(value);
 }
 
@@ -342,7 +347,7 @@ function normalizeEntry(role, text, stats, options = {}) {
   if (!t) return null;
   if (hasSetupBlob(t)) t = "[instructions recap omitted; policy/config text, not task dialogue]";
   if (unsafe(t).length) t = "[omitted: browser/session/auth internals; not useful for public PR transcript]";
-  const entryMaxChars = optionNumber(options, "entryMaxChars", "entry-max-chars", DEFAULT_ENTRY_MAX_CHARS);
+  const { entryMaxChars } = options;
   if (t.length > entryMaxChars) {
     t = `${t.slice(0, entryMaxChars).trimEnd()}\n...[truncated ${t.length - entryMaxChars} chars]`;
   }
@@ -518,7 +523,7 @@ function renderSession(file, options = {}) {
   }
   const renderedItems = coalesceEntries(items);
   recountEntries(stats, renderedItems);
-  const maxChars = optionNumber(options, "maxChars", "max-chars", DEFAULT_MAX_CHARS);
+  const { maxChars } = options;
   let joined = renderedItems.join("\n\n");
   if (joined.length > maxChars) joined = `${joined.slice(0, maxChars).trimEnd()}\n\n...[transcript truncated to ${maxChars} chars]`;
   const headerBits = [options.title, options.url].filter(Boolean).join(" | ");
@@ -668,7 +673,7 @@ async function renderThread(threadId, options = {}) {
   }
   const renderedItems = coalesceEntries(items);
   recountEntries(stats, renderedItems);
-  const maxChars = optionNumber(options, "maxChars", "max-chars", DEFAULT_MAX_CHARS);
+  const { maxChars } = options;
   let joined = renderedItems.join("\n\n");
   if (joined.length > maxChars) joined = `${joined.slice(0, maxChars).trimEnd()}\n\n...[transcript truncated to ${maxChars} chars]`;
   const headerBits = [options.title, options.url].filter(Boolean).join(" | ");
@@ -880,6 +885,8 @@ async function main() {
     console.log(JSON.stringify(findSessions(args), null, 2));
     return;
   }
+  args.maxChars = characterLimit(args, "maxChars", "max-chars", DEFAULT_MAX_CHARS);
+  args.entryMaxChars = characterLimit(args, "entryMaxChars", "entry-max-chars", DEFAULT_ENTRY_MAX_CHARS);
   if (command === "render") {
     if (!args.session) throw new Error("--session is required");
     const rendered = await renderTranscript(args);
