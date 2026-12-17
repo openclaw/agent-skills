@@ -27,7 +27,7 @@ function findBinary() {
 
 // A failed mutating call may have committed remotely. Only the read-only
 // capability probe is allowed to select the legacy transport.
-export function nativeTransfer(mode, endpoint, payload, options) {
+export function nativeTransfer(command, mode, endpoint, payload, options) {
   // The standalone receiver discovers routes from a gateway base. Older hooks
   // also accepted arbitrary upload URLs, which must receive their exact POST.
   if (!new URL(endpoint).pathname.endsWith("/api/v1/beam/sessions")) return undefined;
@@ -42,6 +42,7 @@ export function nativeTransfer(mode, endpoint, payload, options) {
     ...(payload.items && ["share", "handoff"].includes(operation)
       ? { packet: JSON.stringify(payload) }
       : {}),
+    ...(operation === "handoff" && command === "publish" ? { snapshotFallback: true } : {}),
     ...(mode === "hook" ? { hook: true } : {}),
     ...(options.timeout ? { timeoutMs: Number(options.timeout) } : {}),
     ...(options["profile-dir"] ? { profileDir: options["profile-dir"] } : {}),

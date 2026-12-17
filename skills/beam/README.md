@@ -55,8 +55,11 @@ scripts/install-skills --mode copy --target ~/.agents/skills beam
 
 ## Share a snapshot
 
-`beam publish` and lifecycle hooks share read-only snapshots. Use `beam handoff`
-only to transfer ownership to a compatible Team receiver.
+Use `beam publish --snapshot` for a link. Lifecycle hooks also send snapshots.
+Bare `beam publish` still requests a handoff for compatibility with existing
+scripts. If the receiver confirms a snapshot only, the helper restores the
+source. Use `beam handoff` for an explicitly requested transfer to a compatible
+Team receiver.
 
 Set the installed skill directory and receiver endpoint:
 

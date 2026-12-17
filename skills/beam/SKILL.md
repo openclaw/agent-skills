@@ -9,7 +9,7 @@ Use when the user explicitly asks to beam, publish, or share the current local c
 
 ## Contract
 
-- Share a read-only snapshot with `publish --snapshot`. Use `handoff` only when the user explicitly requests transfer of ownership to the named receiver. A request to share a link leaves the source active.
+- Share a read-only snapshot with `publish --snapshot`. Use `handoff` only when the user explicitly requests transfer of ownership to the named receiver. Keep the source active when sharing a link. Never drop `--snapshot` from a share command. Bare `publish` requests a handoff.
 - Never upload raw JSONL, reasoning, system/developer prompts, tool output, environment values, credentials, browser state, cookies, or local paths.
 - The installed helper resolves the exact Claude Code or Codex transcript and cleans it locally. A compatible native `beam` on PATH handles transport and handoff recovery. The bundled sender supports installations without that binary.
 - A handoff releases the source Beam identity and moves its logical conversation to Team; confirm receiver support before releasing the source. After handoff, use Beam's authenticated `read` and `continue` commands for subsequent work; do not resume independent source work or publish another transcript copy.

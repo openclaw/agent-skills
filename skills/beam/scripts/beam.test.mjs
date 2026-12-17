@@ -33,6 +33,7 @@ function run(args, options = {}) {
   return new Promise((resolve) => {
     const child = spawn(process.execPath, [script, ...args], {
       cwd: path.resolve("."),
+      // Handoff is the publish default; never let a test retire a real source.
       env: { ...process.env, BEAM_ACCESS_TOKEN: "", BEAM_AUTH_TOKEN: "", BEAM_STATE: path.join(tempDir(), "handoffs.sqlite"), ...options.env },
       stdio: ["pipe", "pipe", "pipe"],
     });
@@ -1140,8 +1141,8 @@ test("publish distinguishes upload-only receipts while preserving older and staf
     const target = endpoint.replace(/\/api\/v1\/beam\/sessions$/,
       `/beam/upload-flow-${requests.at(-1).beamId.slice(0, 12)}`);
     assert.equal(result.stdout, canView === false
-      ? `Beam upload succeeded: ${target}\nThis link is for authorized Team operators; upload-only access does not let you open it.\nSnapshot is read-only. To continue in Team, run beam handoff with the same endpoint and source selector.\n`
-      : `Beamed session: ${target}\nSnapshot is read-only. To continue in Team, run beam handoff with the same endpoint and source selector.\n`);
+      ? `Beam upload succeeded: ${target}\nThis link is for authorized Team operators; upload-only access does not let you open it.\nSnapshot is read-only. To continue in Team, rerun beam publish without --snapshot (or beam handoff) with the same endpoint and source selector.\n`
+      : `Beamed session: ${target}\nSnapshot is read-only. To continue in Team, rerun beam publish without --snapshot (or beam handoff) with the same endpoint and source selector.\n`);
     assert.equal(requests.at(-1).version, 1);
     assert.equal(Object.hasOwn(requests.at(-1), "canView"), false);
     assert.doesNotMatch(JSON.stringify(requests.at(-1)), /abcdefghijklmnopqrstuvwxyz123456|hidden compact summary|synthetic-personal-access/);
@@ -1558,18 +1559,18 @@ test("source model metadata follows the native conversation without exporting ac
   assert.deepEqual(renderSession(file, { source: "claude" }).sourceModel, { provider: "anthropic", model: "claude-opus-4-6" });
 });
 
-test("explicit handoff transfers ownership and retires the source in local state", async (t) => {
+test("publish hands off by default and retires the source in local state", async (t) => {
   const session = claudeSession();
   const state = path.join(tempDir(), "handoffs.sqlite");
   const generation = "b".repeat(32);
   const endpoint = await beamReceiverEndpoint(t, (payload) => `/beam/${payload.beamId.slice(0, 12)}`, "", {
     handoff: { id: generation, owner: "gateway", access: "owned" },
   });
-  const result = await run(["handoff", "--endpoint", endpoint, "--session", session], { env: { BEAM_STATE: state } });
+  const result = await run(["publish", "--endpoint", endpoint, "--session", session], { env: { BEAM_STATE: state } });
   assert.equal(result.code, 0, result.stderr);
   assert.match(result.stdout, /^Conversation handed to Team: /m);
   assert.doesNotMatch(result.stdout, /Snapshot is read-only/);
-  const again = await run(["handoff", "--endpoint", endpoint, "--session", session], { env: { BEAM_STATE: state } });
+  const again = await run(["publish", "--endpoint", endpoint, "--session", session], { env: { BEAM_STATE: state } });
   assert.equal(again.code, 0, again.stderr);
   assert.match(again.stdout, /^Conversation handed to Team: /m);
 });
@@ -1609,15 +1610,14 @@ test("images and delivered files become visible asset placeholders without bytes
   assert.ok(!text.includes(pixels.slice(0, 64)));
 });
 
-test("default publish shares a snapshot without retiring the source", async (t) => {
+test("default publish falls back to a snapshot on receivers without handoff support", async (t) => {
   const session = claudeSession();
   const state = path.join(tempDir(), "handoffs.sqlite");
   const endpoint = await beamReceiverEndpoint(t, (payload) => `/beam/${payload.beamId.slice(0, 12)}`);
   const result = await run(["publish", "--endpoint", endpoint, "--session", session], { env: { BEAM_STATE: state } });
   assert.equal(result.code, 0, result.stderr);
   assert.match(result.stdout, /^Beamed session: /m);
-  assert.doesNotMatch(result.stderr, /does not support handoff/);
-  assert.equal(fs.existsSync(state), false);
+  assert.match(result.stderr, /does not support handoff/);
   const again = await run(["publish", "--snapshot", "--endpoint", endpoint, "--session", session], { env: { BEAM_STATE: state } });
   assert.equal(again.code, 0, again.stderr);
 });
