@@ -311,14 +311,14 @@ function hasSetupBlob(text) {
 function redact(input, stats) {
   let s = String(input ?? "");
   const rules = [
-    [/\b(?:set-cookie|cookie|authorization|proxy-authorization)\s*:[^\r\n]*/gi, "[REDACTED_HEADER]"],
-    [/\b(?:[a-z0-9]+[_-])*(?:password|passwd|secret|api[_-]?key|token|access[_-]?key)["']?\s*[:=]\s*(?:"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|[^\s,;&]+)/gi, "[REDACTED_CREDENTIAL]"],
-    [/-----BEGIN [A-Z ]*PRIVATE KEY-----[\s\S]*?-----END [A-Z ]*PRIVATE KEY-----/g, "[REDACTED_PRIVATE_KEY]"],
+    [/-----BEGIN [A-Z ]*PRIVATE KEY-----[\s\S]*?(?:-----END [A-Z ]*PRIVATE KEY-----|$)/g, "[REDACTED_PRIVATE_KEY]"],
     [/sk-[A-Za-z0-9_-]{20,}/g, "[REDACTED_OPENAI_KEY]"],
     [/(gh[pousr]_[A-Za-z0-9_]{20,})/g, "[REDACTED_GITHUB_TOKEN]"],
     [/(AKIA[0-9A-Z]{16})/g, "[REDACTED_AWS_KEY]"],
     [/eyJ[A-Za-z0-9_-]{20,}\.[A-Za-z0-9_-]{20,}\.[A-Za-z0-9_-]{10,}/g, "[REDACTED_JWT]"],
     [/\b(?:Bearer|Basic)\s+[A-Za-z0-9._~+/=-]{16,}/gi, "[REDACTED_AUTH_HEADER]"],
+    [/\b(?:set-cookie|cookie|authorization|proxy-authorization)\s*:[^\r\n]*/gi, "[REDACTED_HEADER]"],
+    [/\b(?:[a-z0-9]+[_-])*(?:password|passwd|secret|api[_-]?key|token|access[_-]?key)["']?\s*[:=]\s*(?:"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|[^\s,;&]+)/gi, "[REDACTED_CREDENTIAL]"],
     [/[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}/gi, "[REDACTED_EMAIL]"],
     [/\b(?:\+?\d[\d .()-]{7,}\d)\b/g, "[REDACTED_PHONE]"],
     [/\/Users\/[^\s`"'>)]+/g, "[LOCAL_PATH]"],
@@ -933,6 +933,7 @@ async function main() {
   }
   if (command === "html") {
     if (!args.prs) throw new Error("--prs is required");
+    transcriptReadLimit(args);
     const records = [];
     const scanRecords = sessionScanRecords(args);
     const minScore = Number(args["min-score"] || 50);
@@ -959,10 +960,10 @@ async function main() {
           session: candidate.file,
           score: candidate.score,
           safe: rendered.safe,
-          markdown: rendered.safe ? rendered.markdown : "Transcript omitted after safety check.",
+          markdown: rendered.safe ? rendered.markdown : "Transcript omitted after safety check. Review the source locally and retry with sanitized input.",
         });
-      } catch (error) {
-        records.push({ ...pr, session: candidate.file, score: candidate.score, error: "Could not render session." });
+      } catch {
+        records.push({ ...pr, session: candidate.file, score: candidate.score, error: "Session omitted. Check local file access and JSONL format, then retry." });
       }
     }
     const output = htmlDocument(records);

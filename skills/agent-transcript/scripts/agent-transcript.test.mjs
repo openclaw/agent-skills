@@ -507,3 +507,28 @@ test("HTML omits credentials in unmatched PR metadata and never overwrites a fil
   assert.throws(() => run(args, { stdio: "pipe" }));
   assert.equal(fs.readFileSync(out, "utf8"), "keep");
 });
+
+test("whole credentials survive assignment matching only as redactions in both exports", () => {
+  const dir = tempDir();
+  const session = path.join(dir, "session.jsonl");
+  const prs = path.join(dir, "prs.json");
+  const text = [
+    "CHECK_EXPORT",
+    "token: Bearer abcdefghijklmnop",
+    "secret: Basic qrstuvwxyzABCDEFG",
+    "secret: -----BEGIN PRIVATE KEY-----",
+    "SYNTHETIC_KEY_BODY",
+    "-----END PRIVATE KEY-----",
+    "END_MARKER",
+  ].join("\n");
+  writeJsonl(session, [{ type: "user", message: { role: "user", content: text } }]);
+  fs.writeFileSync(prs, JSON.stringify([{ title: "CHECK_EXPORT", url: "https://example.invalid/pr/1" }]));
+  const html = ["html", "--prs", prs, "--root", dir, "--min-score", "1"];
+  for (const args of [["render", "--session", session], html]) {
+    const output = run(args, { env: { ...process.env, HOME: dir, CODEX_HOME: dir, CLAUDE_CONFIG_DIR: dir } });
+    assert.match(output, /END_MARKER/);
+    assert.doesNotMatch(output, /abcdefghijklmnop|qrstuvwxyzABCDEFG|SYNTHETIC_KEY_BODY/);
+  }
+  assert.throws(() => run([...html, "--max-read-bytes", "nope"]),
+    (error) => /--max-read-bytes must be a positive integer/.test(String(error.stderr)));
+});
