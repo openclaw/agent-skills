@@ -31,8 +31,7 @@ Environment:
   BEAM_AUTH_TOKEN     Gateway bearer token fallback (sent as Authorization: Bearer)
   BEAM_STATE          Local handoff state file (default: ~/.local/state/openclaw-beam/handoffs.sqlite)
 
-publish hands the conversation to Team by default (same as handoff). Pass --snapshot
-for a read-only share. Hooks always publish read-only snapshots.
+publish and hooks share read-only snapshots. Only handoff transfers ownership.
 Images and files are never uploaded; Beam leaves an "asset omitted" placeholder.
 
 Guests use their own Cloudflare Access sign-in or BEAM_ACCESS_TOKEN, never a shared Gateway token.
@@ -436,15 +435,15 @@ async function publish(payload, options) {
   return result;
 }
 
-async function legacyTransfer(command, mode, endpoint, payload, options) {
-  let state = await openHandoffs(options, !["publish", "hook"].includes(command) || mode === "handoff");
+async function legacyTransfer(command, endpoint, payload, options) {
+  let state = await openHandoffs(options, !["publish", "hook"].includes(command));
   try {
     if (command === "read" || command === "continue") {
       return useDestination(state, endpoint, payload.beamId, options, command === "continue" ? options.message : undefined);
     }
-    if (mode === "handoff") {
+    if (command === "handoff") {
       // The journal must remain open until both publication and release settle.
-      return await releaseSource(state, endpoint, payload, (frozen) => publish(frozen, options), { snapshotFallback: command === "publish" });
+      return await releaseSource(state, endpoint, payload, (frozen) => publish(frozen, options));
     }
     const retired = state?.get(endpoint, payload.beamId);
     if (retired) {
@@ -494,11 +493,7 @@ async function main() {
     await publish(payload, options);
     return;
   }
-  // publish is a handoff unless the user asks for a read-only snapshot. Hooks
-  // fire every turn, so they stay snapshots and never retire the source.
-  const snapshotOnly = command === "hook" || (command === "publish" && Boolean(options.snapshot));
-  const mode = command === "publish" && !snapshotOnly ? "handoff" : command;
-  if (command === "publish" && options.complete && !snapshotOnly) throw new Error("--complete applies to --snapshot publishing; a handoff already finalizes the source");
+  if (command === "publish" && options.complete && !options.snapshot) throw new Error("--complete applies to --snapshot publishing");
   const endpoint = endpointUrl(options).href;
   if (command === "continue" && (typeof options.message !== "string" || !options.message.trim() || options.message.length > 32_000)) throw new Error("--message must contain 1-32000 characters");
   if (command === "continue") {
@@ -506,13 +501,12 @@ async function main() {
     if (typeof options["request-id"] !== "string" || !/^[a-zA-Z0-9_-]{1,128}$/.test(options["request-id"])) throw new Error("--request-id must contain 1-128 letters, digits, underscores or hyphens");
     console.error(`Beam request ID: ${options["request-id"]}; reuse --request-id after an uncertain send.`);
   }
-  let result = nativeTransfer(command, mode, endpoint, payload, options);
-  if (result === undefined) result = await legacyTransfer(command, mode, endpoint, payload, options);
+  let result = nativeTransfer(command, endpoint, payload, options);
+  if (result === undefined) result = await legacyTransfer(command, endpoint, payload, options);
   if (command === "read" || command === "continue") {
     console.log(JSON.stringify(result));
     return;
   }
-  if (result.snapshotFallback) console.error("Receiver does not support handoff; published a read-only snapshot instead and kept the source active.");
   if (options.quiet && transferredReceipt(result)) {
     console.error(`Source Beam is retired. Use beam read/continue --beam-id ${payload.beamId} at this endpoint with your normal remote profile.`);
   }
@@ -528,7 +522,7 @@ async function main() {
       console.log(`Beamed session: ${target}`);
     }
     if (!transferredReceipt(result)) {
-      console.log("Snapshot is read-only. To continue in Team, rerun beam publish without --snapshot (or beam handoff) with the same endpoint and source selector.");
+      console.log("Snapshot is read-only. To continue in Team, run beam handoff with the same endpoint and source selector.");
     }
   }
 }

@@ -9,17 +9,17 @@ Use when the user explicitly asks to beam, publish, or share the current local c
 
 ## Contract
 
-- Treat invoking this skill as approval to hand the current conversation to the named destination. `publish` hands off by default; pass `--snapshot` only when the user asks for a read-only share (or for `--complete` snapshots).
+- Share a read-only snapshot with `publish --snapshot`. Use `handoff` only when the user explicitly requests transfer of ownership to the named receiver. A request to share a link leaves the source active.
 - Never upload raw JSONL, reasoning, system/developer prompts, tool output, environment values, credentials, browser state, cookies, or local paths.
 - The installed helper resolves the exact Claude Code or Codex transcript and cleans it locally. A compatible native `beam` on PATH handles transport and handoff recovery. The bundled sender supports installations without that binary.
-- A handoff releases the source Beam identity and moves its logical conversation to Team; receivers without handoff support get a read-only snapshot and the source stays active. After handoff, use Beam's authenticated `read` and `continue` commands for subsequent work; do not resume independent source work or publish another transcript copy.
+- A handoff releases the source Beam identity and moves its logical conversation to Team; confirm receiver support before releasing the source. After handoff, use Beam's authenticated `read` and `continue` commands for subsequent work; do not resume independent source work or publish another transcript copy.
 - Team owns one durable conversation after release. The source history imports once; reads, reconnects and continuations resolve that same conversation. Native provider runtime IDs need not survive. Do not connect a node, expose a terminal, transfer credentials or grant filesystem/tool access.
 - Require HTTPS except for loopback development endpoints.
 - Guests use their existing personal Cloudflare Access sign-in or `BEAM_ACCESS_TOKEN`; never request, share, or copy a Gateway token for guest uploads. `BEAM_AUTH_TOKEN` remains the ordinary operator Gateway-auth fallback, not a guest credential. Never print token values.
 - Beam carries text only. Images, pasted screenshots and delivered files (`SendUserFile`) become `[Beam asset omitted: …]` placeholders with type and size, never bytes, paths or URLs. The receiver caps a request at about 56 KB and 6,000 characters per item. When the conversation's point is a large asset (video, deck, build output), tell the user it will be omitted and offer to share it separately, or ask first if the beam is useless without it.
 - Live synchronization is opt-in persistent behavior. Do not install hooks unless the user explicitly asks for live Beam updates.
 
-## Publish (handoff by default)
+## Share a snapshot
 
 Set or obtain the destination receiver URL first:
 
@@ -32,7 +32,7 @@ Prefer the harness-specific exact identifier. Resolve the directory containing t
 Claude Code exposes the current session id:
 
 ```bash
-node "$BEAM_SKILL_DIR/scripts/beam" publish \
+node "$BEAM_SKILL_DIR/scripts/beam" publish --snapshot \
   --endpoint "$BEAM_ENDPOINT" \
   --session-id "${CLAUDE_SESSION_ID}"
 ```
@@ -40,7 +40,7 @@ node "$BEAM_SKILL_DIR/scripts/beam" publish \
 In Codex, resolve the directory containing this `SKILL.md` as `BEAM_SKILL_DIR`; normal shell-tool children expose the current thread id:
 
 ```bash
-node "$BEAM_SKILL_DIR/scripts/beam" publish \
+node "$BEAM_SKILL_DIR/scripts/beam" publish --snapshot \
   --endpoint "$BEAM_ENDPOINT" \
   --thread-id "$CODEX_THREAD_ID"
 ```
@@ -55,12 +55,12 @@ Prefer exact harness metadata when available:
 Useful options:
 
 ```bash
-node "$BEAM_SKILL_DIR/scripts/beam" publish --endpoint "$BEAM_ENDPOINT" --session /path/to/session.jsonl
-node "$BEAM_SKILL_DIR/scripts/beam" publish --endpoint "$BEAM_ENDPOINT" --thread-id "$CODEX_THREAD_ID"
-node "$BEAM_SKILL_DIR/scripts/beam" publish --endpoint "$BEAM_ENDPOINT" --title "Fix upload flow"
+node "$BEAM_SKILL_DIR/scripts/beam" publish --snapshot --endpoint "$BEAM_ENDPOINT" --session /path/to/session.jsonl
+node "$BEAM_SKILL_DIR/scripts/beam" publish --snapshot --endpoint "$BEAM_ENDPOINT" --thread-id "$CODEX_THREAD_ID"
+node "$BEAM_SKILL_DIR/scripts/beam" publish --snapshot --endpoint "$BEAM_ENDPOINT" --title "Fix upload flow"
 node "$BEAM_SKILL_DIR/scripts/beam" publish --endpoint "$BEAM_ENDPOINT" --snapshot
 node "$BEAM_SKILL_DIR/scripts/beam" publish --endpoint "$BEAM_ENDPOINT" --snapshot --complete
-node "$BEAM_SKILL_DIR/scripts/beam" publish --endpoint "$BEAM_ENDPOINT" --dry-run
+node "$BEAM_SKILL_DIR/scripts/beam" publish --snapshot --endpoint "$BEAM_ENDPOINT" --dry-run
 ```
 
 `--dry-run` prints the sanitized payload locally, performs no network request and changes no ownership. `BEAM_STATE` (or `--state FILE`) selects the local handoff store; tests and sandboxes must point it at a temporary file.
@@ -77,7 +77,7 @@ Revoked access needs an authorized operator to restore it. Never blindly retry a
 
 ## Live logical handoff
 
-`publish` performs this by default; `handoff` is the explicit form and the recovery entry point (`--beam-id`). Requires Node 22.13+ and an updated receiver; older receivers fall back to a snapshot without retiring the source.
+Use `handoff` for ownership transfer and recovery (`--beam-id`). Requires Node 22.13+ and a compatible receiver. A failed transfer can leave the source retired pending reconciliation.
 
 ```sh
 node "$BEAM_SKILL_DIR/scripts/beam" handoff --endpoint "$BEAM_ENDPOINT" --thread-id "$CODEX_THREAD_ID"
