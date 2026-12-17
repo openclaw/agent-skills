@@ -311,6 +311,8 @@ function hasSetupBlob(text) {
 function redact(input, stats) {
   let s = String(input ?? "");
   const rules = [
+    [/\b(?:set-cookie|cookie|authorization|proxy-authorization)\s*:[^\r\n]*/gi, "[REDACTED_HEADER]"],
+    [/\b(?:[a-z0-9]+[_-])*(?:password|passwd|secret|api[_-]?key|token|access[_-]?key)["']?\s*[:=]\s*(?:"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|[^\s,;&]+)/gi, "[REDACTED_CREDENTIAL]"],
     [/-----BEGIN [A-Z ]*PRIVATE KEY-----[\s\S]*?-----END [A-Z ]*PRIVATE KEY-----/g, "[REDACTED_PRIVATE_KEY]"],
     [/sk-[A-Za-z0-9_-]{20,}/g, "[REDACTED_OPENAI_KEY]"],
     [/(gh[pousr]_[A-Za-z0-9_]{20,})/g, "[REDACTED_GITHUB_TOKEN]"],
@@ -841,9 +843,10 @@ function escapeHtml(text) {
 }
 
 function htmlDocument(records) {
+  const clean = value => escapeHtml(redact(value, { redactions: 0 }));
   const rows = records
     .map((record) => `<section>
-<h2><a href="${escapeHtml(record.url || "")}">${escapeHtml(record.title || record.url || "PR")}</a></h2>
+<h2><a href="${clean(/^https?:\/\//i.test(record.url) ? record.url : "")}">${clean(record.title || record.url || "PR")}</a></h2>
 <p><code>${escapeHtml(record.session ? "[LOCAL_SESSION]" : "no session")}</code> score: ${escapeHtml(record.score ?? "")} safe: ${escapeHtml(record.safe ?? "")}</p>
 <pre>${escapeHtml(record.markdown || record.error || "")}</pre>
 </section>`)
@@ -891,7 +894,7 @@ async function main() {
     if (!args.session) throw new Error("--session is required");
     const rendered = await renderTranscript(args);
     if (!rendered.safe) throw new Error(`unsafe transcript after redaction: ${rendered.unsafeAfter.join(", ")}`);
-    if (args.out) fs.writeFileSync(args.out, rendered.markdown);
+    if (args.out) fs.writeFileSync(args.out, rendered.markdown, { mode: 0o600, flag: "wx" });
     else process.stdout.write(rendered.markdown);
     return;
   }
@@ -899,7 +902,7 @@ async function main() {
     if (!args["thread-id"] && !args.threadId) throw new Error("--thread-id is required");
     const rendered = await renderThread(args.threadId || args["thread-id"], args);
     if (!rendered.safe) throw new Error(`unsafe transcript after redaction: ${rendered.unsafeAfter.join(", ")}`);
-    if (args.out) fs.writeFileSync(args.out, rendered.markdown);
+    if (args.out) fs.writeFileSync(args.out, rendered.markdown, { mode: 0o600, flag: "wx" });
     else process.stdout.write(rendered.markdown);
     return;
   }
@@ -914,7 +917,7 @@ async function main() {
       safe: rendered.safe,
       markdown: rendered.markdown,
     });
-    if (args.out) fs.writeFileSync(args.out, output);
+    if (args.out) fs.writeFileSync(args.out, output, { mode: 0o600, flag: "wx" });
     else process.stdout.write(output);
     return;
   }
@@ -924,7 +927,7 @@ async function main() {
     if (!rendered.safe) throw new Error(`unsafe transcript after redaction: ${rendered.unsafeAfter.join(", ")}`);
     const body = fs.readFileSync(args.body, "utf8");
     const next = replaceSection(body, rendered.markdown);
-    if (args.out) fs.writeFileSync(args.out, next);
+    if (args.out) fs.writeFileSync(args.out, next, { mode: 0o600, flag: "wx" });
     else process.stdout.write(next);
     return;
   }
@@ -956,14 +959,14 @@ async function main() {
           session: candidate.file,
           score: candidate.score,
           safe: rendered.safe,
-          markdown: rendered.markdown,
+          markdown: rendered.safe ? rendered.markdown : "Transcript omitted after safety check.",
         });
       } catch (error) {
-        records.push({ ...pr, session: candidate.file, score: candidate.score, error: String(error) });
+        records.push({ ...pr, session: candidate.file, score: candidate.score, error: "Could not render session." });
       }
     }
     const output = htmlDocument(records);
-    if (args.out) fs.writeFileSync(args.out, output);
+    if (args.out) fs.writeFileSync(args.out, output, { mode: 0o600, flag: "wx" });
     else process.stdout.write(output);
     return;
   }
