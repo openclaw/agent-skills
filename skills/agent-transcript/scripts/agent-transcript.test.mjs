@@ -473,3 +473,62 @@ test("copied agent-transcript runs inside a CommonJS project without dependencie
   });
   assert.match(output, /Usage:/);
 });
+
+test("render keeps credential values out of the preview and creates private exports", () => {
+  const dir = tempDir();
+  const session = path.join(dir, "session.jsonl");
+  const out = path.join(dir, "review.md");
+  const text = [
+    "Review the export",
+    "DB_PASSWORD='example value with spaces'",
+    '{"client_secret":"example-json"}',
+    "Cookie: session=example-cookie; sid=example-second",
+    "Authorization: Bearer example-short",
+    "https://example.invalid/?refresh_token=example-refresh",
+    "SERVICE_API_KEY=example-key",
+  ].join("\n");
+  writeJsonl(session, [{ type: "user", message: { role: "user", content: text } }]);
+  run(["render", "--session", session, "--out", out]);
+  const result = fs.readFileSync(out, "utf8");
+  assert.match(result, /Review the export/);
+  assert.doesNotMatch(result, /example[- ]/);
+  if (process.platform !== "win32") assert.equal(fs.statSync(out).mode & 0o077, 0);
+});
+
+test("HTML omits credentials in unmatched PR metadata and never overwrites a file", () => {
+  const dir = tempDir();
+  const prs = path.join(dir, "prs.json");
+  const out = path.join(dir, "preview.html");
+  fs.writeFileSync(prs, JSON.stringify([{ title: "password=example-value", url: "https://example.invalid/?access_token=example-query" }]));
+  const args = ["html", "--prs", prs, "--root", dir, "--out", out];
+  run(args);
+  assert.doesNotMatch(fs.readFileSync(out, "utf8"), /example-value|example-query/);
+  fs.writeFileSync(out, "keep");
+  assert.throws(() => run(args, { stdio: "pipe" }));
+  assert.equal(fs.readFileSync(out, "utf8"), "keep");
+});
+
+test("whole credentials survive assignment matching only as redactions in both exports", () => {
+  const dir = tempDir();
+  const session = path.join(dir, "session.jsonl");
+  const prs = path.join(dir, "prs.json");
+  const text = [
+    "CHECK_EXPORT",
+    "token: Bearer abcdefghijklmnop",
+    "secret: Basic qrstuvwxyzABCDEFG",
+    "secret: -----BEGIN PRIVATE KEY-----",
+    "SYNTHETIC_KEY_BODY",
+    "-----END PRIVATE KEY-----",
+    "END_MARKER",
+  ].join("\n");
+  writeJsonl(session, [{ type: "user", message: { role: "user", content: text } }]);
+  fs.writeFileSync(prs, JSON.stringify([{ title: "CHECK_EXPORT", url: "https://example.invalid/pr/1" }]));
+  const html = ["html", "--prs", prs, "--root", dir, "--min-score", "1"];
+  for (const args of [["render", "--session", session], html]) {
+    const output = run(args, { env: { ...process.env, HOME: dir, CODEX_HOME: dir, CLAUDE_CONFIG_DIR: dir } });
+    assert.match(output, /END_MARKER/);
+    assert.doesNotMatch(output, /abcdefghijklmnop|qrstuvwxyzABCDEFG|SYNTHETIC_KEY_BODY/);
+  }
+  assert.throws(() => run([...html, "--max-read-bytes", "nope"]),
+    (error) => /--max-read-bytes must be a positive integer/.test(String(error.stderr)));
+});
