@@ -347,19 +347,28 @@ function sanitizeNetworkUrl(url, stats) {
 
 function transformWithoutHttpUrls(text, transform, stats) {
   const urls = [];
+  let tokenPrefix = "BEAMNETWORKURL";
+  while (text.includes(tokenPrefix)) {
+    tokenPrefix = `BEAMNETWORKURL${urls.length}_${Math.random().toString(36).slice(2, 10)}`;
+  }
   const protectedText = text.replace(/\bhttps?:\/\/[^\s`"'<>]+/gi, (url) => {
     const punctuation = /[\])},.;!?]+$/.exec(url)?.[0] ?? "";
     const coreUrl = punctuation ? url.slice(0, -punctuation.length) : url;
-    const key = `BEAMNETWORKURL${urls.length}END`;
+    const key = `${tokenPrefix}${urls.length}END`;
     const sanitized = stats ? sanitizeNetworkUrl(coreUrl, stats) : coreUrl;
     urls.push(`${sanitized}${punctuation}`);
     return key;
   });
+  if (urls.length === 0) return transform(text);
   const transformed = transform(protectedText);
   if (typeof transformed !== "string") return transformed;
+  const escapedPrefix = tokenPrefix.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
   return transformed.replace(
-    /BEAMNETWORKURL(\d+)END/g,
-    (_match, index) => urls[Number(index)],
+    new RegExp(`${escapedPrefix}(\\d+)END`, "g"),
+    (match, index) => {
+      const idx = Number(index);
+      return idx < urls.length ? urls[idx] : match;
+    },
   );
 }
 
