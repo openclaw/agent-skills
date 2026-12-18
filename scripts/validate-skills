@@ -55,7 +55,12 @@ def main() -> int:
     errors: list[str] = []
     for path in skill_files:
         rel = path.relative_to(root)
-        data, error = load_frontmatter(path.read_text(encoding="utf-8"))
+        try:
+            text = path.read_text(encoding="utf-8")
+        except UnicodeDecodeError:
+            errors.append(f"{rel}: SKILL.md must be valid UTF-8")
+            continue
+        data, error = load_frontmatter(text)
         if error is not None:
             errors.append(f"{rel}: {error}")
             continue
