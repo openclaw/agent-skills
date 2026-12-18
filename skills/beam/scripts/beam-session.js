@@ -347,18 +347,23 @@ function sanitizeNetworkUrl(url, stats) {
 
 function transformWithoutHttpUrls(text, transform, stats) {
   const urls = [];
+  let marker = "__BEAM_NET_URL_";
+  while (text.includes(marker)) {
+    marker += "_";
+  }
   const protectedText = text.replace(/\bhttps?:\/\/[^\s`"'<>]+/gi, (url) => {
     const punctuation = /[\])},.;!?]+$/.exec(url)?.[0] ?? "";
     const coreUrl = punctuation ? url.slice(0, -punctuation.length) : url;
-    const key = `BEAMNETWORKURL${urls.length}END`;
+    const key = `${marker}${urls.length}__`;
     const sanitized = stats ? sanitizeNetworkUrl(coreUrl, stats) : coreUrl;
     urls.push(`${sanitized}${punctuation}`);
     return key;
   });
   const transformed = transform(protectedText);
   if (typeof transformed !== "string") return transformed;
+  const restoreRe = new RegExp(`${marker}(\\d+)__`, "g");
   return transformed.replace(
-    /BEAMNETWORKURL(\d+)END/g,
+    restoreRe,
     (_match, index) => urls[Number(index)],
   );
 }
