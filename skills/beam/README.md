@@ -53,12 +53,13 @@ A copied installation is also standalone:
 scripts/install-skills --mode copy --target ~/.agents/skills beam
 ```
 
-## Publish (hands off by default)
+## Share a snapshot
 
-`beam publish` hands the conversation to Team by default. Add `--snapshot` for a
-read-only share. Receivers without handoff support return a snapshot; the helper
-says so on stderr and keeps the source active. Lifecycle hooks always publish
-snapshots.
+Use `beam publish --snapshot` for a link. Lifecycle hooks also send snapshots.
+Bare `beam publish` still requests a handoff for compatibility with existing
+scripts. If the receiver confirms a snapshot only, the helper restores the
+source. Use `beam handoff` for an explicitly requested transfer to a compatible
+Team receiver.
 
 Set the installed skill directory and receiver endpoint:
 
@@ -70,7 +71,7 @@ export BEAM_ENDPOINT="https://gateway.example.com/api/v1/beam/sessions"
 Claude Code:
 
 ```sh
-node "$BEAM_SKILL_DIR/scripts/beam" publish \
+node "$BEAM_SKILL_DIR/scripts/beam" publish --snapshot \
   --endpoint "$BEAM_ENDPOINT" \
   --session-id "$CLAUDE_SESSION_ID"
 ```
@@ -78,7 +79,7 @@ node "$BEAM_SKILL_DIR/scripts/beam" publish \
 Codex:
 
 ```sh
-node "$BEAM_SKILL_DIR/scripts/beam" publish \
+node "$BEAM_SKILL_DIR/scripts/beam" publish --snapshot \
   --endpoint "$BEAM_ENDPOINT" \
   --thread-id "$CODEX_THREAD_ID"
 ```
@@ -114,7 +115,7 @@ rename. Bare `/beam/<id-prefix>` links remain accepted.
 Explicit transcript:
 
 ```sh
-node "$BEAM_SKILL_DIR/scripts/beam" publish \
+node "$BEAM_SKILL_DIR/scripts/beam" publish --snapshot \
   --endpoint "$BEAM_ENDPOINT" \
   --session /path/to/session.jsonl \
   --title "Fix upload flow"
@@ -123,7 +124,7 @@ node "$BEAM_SKILL_DIR/scripts/beam" publish \
 Inspect the exact sanitized payload without networking:
 
 ```sh
-node "$BEAM_SKILL_DIR/scripts/beam" publish \
+node "$BEAM_SKILL_DIR/scripts/beam" publish --snapshot \
   --endpoint http://127.0.0.1:9/api/v1/beam/sessions \
   --session /path/to/session.jsonl \
   --dry-run --quiet
@@ -227,7 +228,7 @@ before upload.
 ## Live logical conversation handoff
 
 A snapshot is read-only until its original verified publisher releases it with
-`beam publish` (the default) or `beam handoff`. The helper freezes sanitized source history and durably
+`beam handoff`. The helper freezes sanitized source history and durably
 retires that Beam identity before network dispatch. It records the receiver-issued
 publication generation, then sends an existing-only release. A retry cannot
 create another incarnation after snapshot expiry. An uncertain release keeps the
