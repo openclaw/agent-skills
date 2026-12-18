@@ -190,6 +190,7 @@ function parseRows(file) {
     }
   }
   return { rows, truncated: bounded.truncated };
+};
 }
 
 // Beam carries text only (the receiver caps each request), so assets never
