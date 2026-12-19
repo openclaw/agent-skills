@@ -9,7 +9,6 @@ $Candidates = @(
 )
 
 foreach ($Candidate in $Candidates) {
-    # Missing executable names must not trigger unrelated module discovery.
     $Command = $null
     foreach ($Application in $ExecutionContext.InvokeCommand.GetCommands(
         $Candidate.Name, [System.Management.Automation.CommandTypes]::Application, $false

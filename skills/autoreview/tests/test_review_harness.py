@@ -226,8 +226,6 @@ class ReviewHarnessTests(unittest.TestCase):
                 'echo %*>>"%WRAPPER_LOG%"\r\n'
                 "exit /b 23\r\n", encoding="utf-8",
             )
-            # Confine native autoload discovery to the synthetic trap. Including
-            # PSHOME or inherited module paths also admits runner-wide modules.
             env = {**os.environ, "PATH": str(root), "IMPORT_MARKER": str(marker),
                    "WRAPPER_LOG": str(log), "PSMODULEPATH": str(modules)}
 
@@ -238,8 +236,6 @@ class ReviewHarnessTests(unittest.TestCase):
                     stderr=subprocess.PIPE, text=True, timeout=30,
                 )
 
-            # Establish that native discovery can import this trap, rather than
-            # passing merely because the fixture module is not discoverable.
             control = run("-Command", "Get-Command py -CommandType Application -ErrorAction SilentlyContinue | Out-Null; exit 0")
             self.assertEqual(control.returncode, 0, control.stderr)
             self.assertTrue(marker.exists())
