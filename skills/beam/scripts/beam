@@ -443,7 +443,6 @@ async function legacyTransfer(command, mode, endpoint, payload, options) {
       return useDestination(state, endpoint, payload.beamId, options, command === "continue" ? options.message : undefined);
     }
     if (mode === "handoff") {
-      // The journal must remain open until both publication and release settle.
       return await releaseSource(state, endpoint, payload, (frozen) => publish(frozen, options), { snapshotFallback: command === "publish" });
     }
     const retired = state?.get(endpoint, payload.beamId);
@@ -494,8 +493,6 @@ async function main() {
     await publish(payload, options);
     return;
   }
-  // publish is a handoff unless the user asks for a read-only snapshot. Hooks
-  // fire every turn, so they stay snapshots and never retire the source.
   const snapshotOnly = command === "hook" || (command === "publish" && Boolean(options.snapshot));
   const mode = command === "publish" && !snapshotOnly ? "handoff" : command;
   if (command === "publish" && options.complete && !snapshotOnly) throw new Error("--complete applies to --snapshot publishing; a handoff already finalizes the source");
