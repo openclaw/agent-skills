@@ -218,6 +218,7 @@ def main(argv: list[str] | None = None) -> int:
         [python, "scripts/check-skills.test.py"],
         [python, "scripts/windows-test-process.test.py"],
         unittest_command,
+        ["node", "--check", "scripts/install-skills.cjs"],
         ["node", "--check", "skills/agent-transcript/scripts/agent-transcript"],
         ["node", "--check", "skills/beam/scripts/beam"],
         ["node", "--check", "skills/beam/scripts/beam-session.js"],

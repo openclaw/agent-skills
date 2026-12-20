@@ -36,8 +36,8 @@ test(
     t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
     const install = path.join(dir, "skills");
     execFileSync(
-      "python3",
-      [path.join(root, "scripts/install-skills"), "--target", install, "--mode", "copy", "beam"],
+      process.execPath,
+      [path.join(root, "scripts/install-skills.cjs"), "--target", install, "--mode", "copy", "beam"],
       { stdio: "pipe" },
     );
     const current = path.join(install, "beam", "scripts", "beam");

@@ -116,7 +116,7 @@ class AutoreviewVersionTests(unittest.TestCase):
             def install(mode):
                 target = root / mode
                 result = subprocess.run([
-                    sys.executable, "-B", str(repo / "scripts/install-skills"),
+                    "node", str(repo / "scripts/install-skills.cjs"),
                     "--target", str(target), "--mode", mode, "autoreview",
                 ], cwd=cwd, capture_output=True, text=True, timeout=30)
                 self.assertEqual(result.returncode, 0, result.stderr)

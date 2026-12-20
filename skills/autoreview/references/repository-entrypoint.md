@@ -13,8 +13,8 @@ description: Structured code review through the shared OpenClaw agent-skills ins
 - Repository entrypoint contains no review implementation.
 
 - Skill missing: reuse or clone `https://github.com/openclaw/agent-skills`;
-  run `python3 scripts/install-skills autoreview` from checkout.
-- Windows: use `python`. Symlinks unavailable: `--mode copy` available.
+  run `node scripts/install-skills.cjs autoreview` from checkout.
+- On Windows, add `--mode copy` if directory symlinks are unavailable.
 
 - Run shared `scripts/autoreview` helper as an executable from reviewed repository;
   preserve working directory. Follow repository review requirements + canonical skill.

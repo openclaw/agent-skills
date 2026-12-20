@@ -35,6 +35,10 @@ here.
 
 ## Quick Start
 
+The installer uses Node.js and its standard library. On Windows, run
+`node scripts/install-skills.cjs` with the same options as the Unix examples.
+Each installed skill declares its own runtime requirements.
+
 Clone the repo:
 
 ```sh
@@ -98,13 +102,13 @@ run inside CommonJS projects without installing dependencies.
 From this checkout, install selected skills into the target directory:
 
 ```sh
-python3 scripts/install-skills --target ~/.codex/skills autoreview crabbox
+node scripts/install-skills.cjs --target ~/.codex/skills autoreview crabbox
 ```
 
 For Claude Code:
 
 ```sh
-python3 scripts/install-skills --target ~/.claude/skills autoreview crabbox
+node scripts/install-skills.cjs --target ~/.claude/skills autoreview crabbox
 ```
 
 The installer adds one link per selected skill. It preserves an existing target
@@ -120,9 +124,9 @@ Shared agent workflows: install or symlink https://github.com/openclaw/agent-ski
 
 ## Shared Autoreview
 
-Install autoreview once with `python3 scripts/install-skills autoreview`. The
+Install autoreview once with `node scripts/install-skills.cjs autoreview`. The
 default `~/.agents/skills/autoreview` symlink serves every repository. On Windows,
-use `python`; add `--mode copy` if symlinks are unavailable.
+add `--mode copy` if directory symlinks are unavailable.
 
 Repositories keep only a `.agents/skills/autoreview/SKILL.md` entrypoint copied
 from [the repository template](skills/autoreview/references/repository-entrypoint.md).
@@ -132,7 +136,7 @@ repository. Helpers, fixtures, and their tests stay here.
 
 Contribute shared improvements here first. After active reviews finish, update
 this checkout once to update every symlinked consumer. Copy-mode installations
-need `python3 scripts/install-skills --mode copy --force autoreview` after the
+need `node scripts/install-skills.cjs --mode copy --force autoreview` after the
 source update. Review runs do not download or update code automatically.
 
 For pinned source archives, upgrade/rollback steps, and copy-versus-symlink

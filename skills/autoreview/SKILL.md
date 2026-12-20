@@ -31,7 +31,7 @@ AUTOREVIEW="$HOME/.agents/skills/autoreview/scripts/autoreview"
 "$AUTOREVIEW" --mode local
 ```
 
-Install from the canonical checkout: `python3 scripts/install-skills autoreview`.
+Install from the canonical checkout: `node scripts/install-skills.cjs autoreview`.
 The default links to this source. Honor custom `--target` paths; here use
 `skills/autoreview/scripts/autoreview`. Windows needs Python 3.10+ or `autoreview.ps1`.
 POSIX examples execute the entrypoint directly so compatible wrappers can dispatch it.

@@ -68,7 +68,7 @@ class CheckSkillsTest(unittest.TestCase):
         self.assertIn("scripts/check-skills", commands[7])
         self.assertEqual(commands[7][-3:], ["--group", "all", "--tests-only"])
         self.assertEqual([command[1] for command in commands[8:]], [
-            "--check", "--check", "--check", "run", "--test",
+            "--check", "--check", "--check", "--check", "run", "--test",
         ])
 
     def test_only_core_runs_other_checks(self) -> None:
@@ -155,7 +155,7 @@ class CheckSkillsTest(unittest.TestCase):
                     self.assertEqual(len(executed), 3)
                 else:
                     self.assertEqual(status, 0, compiled[0].stderr)
-                    self.assertEqual(len(executed), 13)
+                    self.assertEqual(len(executed), 14)
                 self.assertFalse(any(cache.exists() for cache in caches))
                 self.assertFalse(list(root.rglob("__pycache__")))
                 self.assertEqual(before, {source: (root / source).read_bytes() for source in sources})

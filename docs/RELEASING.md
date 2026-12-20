@@ -49,9 +49,13 @@ of the executing helper. This identifies helper bytes, not a release or full ski
 Install only the desired skill from the retained source:
 
 ```sh
-python3 /path/to/releases/agent-skills-current/scripts/install-skills \
+node /path/to/releases/agent-skills-current/scripts/install-skills.cjs \
   --target /path/to/shared-skills autoreview
 ```
+
+These commands also work after a ZIP extraction that drops executable bits.
+For archives through v0.9.1, use `python3 scripts/install-skills`
+(`python scripts/install-skills` on Windows) from that release directory.
 
 The default symlink retains the source location. Resolving the installed link
 identifies that directory, whose root contains `.release-version`. Keep the
@@ -86,18 +90,17 @@ for rollback. An existing installation is skipped unless `--force` is explicit;
 `--dry-run` previews replacement without changing either source or target.
 
 ```sh
-python3 /path/to/releases/agent-skills-next/scripts/install-skills \
+node /path/to/releases/agent-skills-next/scripts/install-skills.cjs \
   --target /path/to/shared-skills --mode copy --force --dry-run autoreview
-python3 /path/to/releases/agent-skills-next/scripts/install-skills \
+node /path/to/releases/agent-skills-next/scripts/install-skills.cjs \
   --target /path/to/shared-skills --mode copy --force autoreview
 ```
 
 `--force` replaces the entire selected skill entry. A symlink is unlinked without
 deleting its source; a copied directory, including local customizations, is
-removed. Keep authentication, configuration, and review reports outside that
+replaced once the new copy or link is ready. Keep authentication, configuration, and review reports outside that
 entry. Unselected skills and files outside the selected entry are preserved.
-Replacement is not transactional and creates no backup. If installation fails,
-correct the failure and reinstall from a retained verified source.
+Each skill is replaced separately. If a replacement fails and the installer cannot restore the previous entry, it prints the path where that entry was retained.
 
 Rollback uses the same explicit command with the previous source directory and
 the desired `--mode`. Do not restore vendored helper copies into downstream repos.
