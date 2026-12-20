@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Install shared skills with Node.js on macOS, Linux and Windows. Listing, previewing and installing skills no longer require Python.
+
 - Reject invalid transcript character limits before reading a session or replacing output.
 - Add `proof-video` for measured screenshot annotations and captioned video evidence.
 

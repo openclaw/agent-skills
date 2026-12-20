@@ -286,7 +286,7 @@ class InstalledAutoreviewTests(unittest.TestCase):
                     return result
 
                 installed_root = scratch / "shared skills"
-                run([sys.executable, "-B", str(source / "scripts/install-skills"),
+                run(["node", str(source / "scripts/install-skills.cjs"),
                      "--target", str(installed_root),
                      "--mode", "copy", "autoreview"])
                 installed = installed_root / "autoreview"

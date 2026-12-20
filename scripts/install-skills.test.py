@@ -10,7 +10,8 @@ import unittest
 from pathlib import Path
 
 
-SCRIPT = Path(__file__).with_name("install-skills")
+SCRIPT = Path(__file__).with_name("install-skills.cjs")
+LAUNCHER = SCRIPT.with_suffix("")
 
 
 class InstallSkillsTest(unittest.TestCase):
@@ -23,7 +24,8 @@ class InstallSkillsTest(unittest.TestCase):
     def make_repo(self, root: Path, skills: tuple[str, ...] = ("sample",)) -> Path:
         repo = root / "repo"
         (repo / "scripts").mkdir(parents=True)
-        shutil.copy2(SCRIPT, repo / "scripts" / "install-skills")
+        shutil.copy2(SCRIPT, repo / "scripts" / SCRIPT.name)
+        shutil.copy2(LAUNCHER, repo / "scripts" / LAUNCHER.name)
         for name in skills:
             skill_dir = repo / "skills" / name
             skill_dir.mkdir(parents=True)
@@ -34,11 +36,69 @@ class InstallSkillsTest(unittest.TestCase):
 
     def run_installer(self, repo: Path, *args: str) -> subprocess.CompletedProcess[str]:
         return subprocess.run(
-            [sys.executable, str(repo / "scripts" / "install-skills"), *args],
+            [shutil.which("node"), str(repo / "scripts" / SCRIPT.name), *args],
+            env={**os.environ, "PATH": str(repo / "empty-path")},
             check=False,
             capture_output=True,
             text=True,
         )
+
+    def test_checkout_launchers_use_the_same_installer(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            repo = self.make_repo(root)
+            launcher = repo / "scripts" / LAUNCHER.name
+            expected = self.run_installer(repo, "--list")
+            self.assertEqual(expected.returncode, 0, expected.stderr)
+            commands = [[sys.executable, str(launcher), "--list"]]
+            env = os.environ.copy()
+            if os.name != "nt":
+                tools = root / "tools"
+                tools.mkdir()
+                (tools / "node").symlink_to(Path(shutil.which("node")).resolve())
+                env["PATH"] = str(tools)
+                commands.append([str(launcher), "--list"])
+            for command in commands:
+                result = subprocess.run(command, env=env, capture_output=True, text=True)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual(result.stdout, expected.stdout)
+
+    @unittest.skipIf(os.name == "nt", "POSIX directory mode")
+    def test_copy_from_read_only_skill_preserves_root_permissions(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            repo = self.make_repo(root)
+            source = repo / "skills/sample"
+            installed = root / "target/sample"
+            source.chmod(0o555)
+            try:
+                result = self.run_installer(repo, "--target", str(installed.parent), "--mode", "copy")
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual(installed.stat().st_mode & 0o777, 0o555)
+                self.assertEqual(self.file_bytes(installed), self.file_bytes(source))
+            finally:
+                source.chmod(0o755)
+                if installed.is_dir():
+                    installed.chmod(0o755)
+
+    def test_failed_copy_keeps_previous_installation(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            repo = self.make_repo(root)
+            target = root / "installed"
+            first = self.run_installer(repo, "--target", str(target), "--mode", "copy")
+            self.assertEqual(first.returncode, 0, first.stderr)
+            try:
+                (repo / "skills/sample/broken").symlink_to(root / "missing")
+            except OSError as error:
+                if os.name == "nt":
+                    self.skipTest(f"symlink creation unavailable: {error}")
+                raise
+            before = self.file_bytes(target)
+            failed = self.run_installer(repo, "--target", str(target), "--mode", "copy", "--force")
+            self.assertEqual(failed.returncode, 1)
+            self.assertEqual(self.file_bytes(target), before)
+            self.assertEqual([p.name for p in target.iterdir()], ["sample"])
 
     def case_alias(self, path: Path) -> Path:
         alias = path.with_name(path.name.upper())
@@ -158,6 +218,25 @@ class InstallSkillsTest(unittest.TestCase):
             self.assertEqual(result.returncode, 1, result.stderr)
             self.assertFalse((root / "alpha").exists())
             self.assertTrue((repo / "skills" / "repo" / "SKILL.md").is_file())
+
+    def test_preview_reports_effective_target_after_link_and_dotdot(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            repo = self.make_repo(root)
+            nested = root / "outer/inner"
+            nested.mkdir(parents=True)
+            alias = root / "alias"
+            try:
+                alias.symlink_to(nested, target_is_directory=True)
+            except OSError as error:
+                if os.name == "nt":
+                    self.skipTest(f"symlink creation unavailable: {error}")
+                raise
+            result = self.run_installer(repo, "--target", str(alias / ".." / "out"), "--dry-run")
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual(Path(result.stdout.strip().split(" -> ")[1]).resolve(),
+                             (alias / ".." / "out/sample").resolve())
+            self.assertFalse((nested.parent / "out").exists())
 
     def test_install_resolves_target_parent_alias(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
