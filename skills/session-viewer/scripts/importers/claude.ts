@@ -1,5 +1,6 @@
 import {
   compactText,
+  cleanImageMarkerText,
   expandMemoryCitationEvents,
   firstText,
   imageAttachmentsFromContent,
@@ -8,7 +9,7 @@ import {
   stringValue,
   textFromContentBlocks,
 } from "../core/jsonl.ts";
-import type { JsonlRecord, SessionDocument, SessionEvent, SessionImporter } from "../core/types.ts";
+import type { JsonlRecord, SessionDocument, SessionEvent, SessionImage, SessionImporter } from "../core/types.ts";
 
 function timestampOf(value: Record<string, unknown>): string | undefined {
   return (
@@ -42,13 +43,33 @@ function parseContentBlocks(
 
   const events: SessionEvent[] = [];
   const textParts: string[] = [];
-  const images = imageAttachmentsFromContent(content);
+  const images: SessionImage[] = [];
   let textIndex = 0;
+  let messageIndex = 0;
+
+  function flushMessage() {
+    const text = cleanImageMarkerText(compactText(textParts), images.length > 0);
+    if (text || images.length > 0) {
+      events.push({
+        id: `${recordId}-text${messageIndex === 0 ? "" : messageIndex}`,
+        kind: "message",
+        role: fallbackRole,
+        title: fallbackRole,
+        text,
+        images: images.length ? [...images] : undefined,
+        timestamp,
+      });
+      messageIndex += 1;
+    }
+    textParts.length = 0;
+    images.length = 0;
+  }
 
   for (const block of content) {
     if (!isRecord(block)) {
       continue;
     }
+    images.push(...imageAttachmentsFromContent([block]));
     const type = stringValue(block.type);
     if (type === "text") {
       const text = stringValue(block.text);
@@ -58,6 +79,7 @@ function parseContentBlocks(
       continue;
     }
     if (type === "thinking") {
+      flushMessage();
       const text = firstText(block, ["thinking", "text", "content"]);
       if (!text) {
         continue;
@@ -73,6 +95,7 @@ function parseContentBlocks(
       continue;
     }
     if (type === "tool_use") {
+      flushMessage();
       const name = stringValue(block.name) ?? "tool_use";
       events.push({
         id: `${recordId}-tool-${textIndex++}`,
@@ -88,10 +111,11 @@ function parseContentBlocks(
       continue;
     }
     if (type === "tool_result") {
-      const images = imageAttachmentsFromContent(block.content);
+      flushMessage();
+      const resultImages = imageAttachmentsFromContent(block.content);
       const text =
         textFromContentBlocks(block.content) ||
-        (images.length ? "" : pretty(block.content ?? block));
+        (resultImages.length ? "" : pretty(block.content ?? block));
       events.push({
         id: `${recordId}-result-${textIndex++}`,
         kind: "tool_result",
@@ -99,7 +123,7 @@ function parseContentBlocks(
           ? `tool result: ${stringValue(block.tool_use_id)}`
           : "tool result",
         text,
-        images: images.length ? images : undefined,
+        images: resultImages.length ? resultImages : undefined,
         timestamp,
         callId: stringValue(block.tool_use_id),
         status: block.is_error === true ? "error" : "ok",
@@ -113,18 +137,7 @@ function parseContentBlocks(
     }
   }
 
-  const mergedText = compactText(textParts);
-  if (mergedText || images.length > 0) {
-    events.unshift({
-      id: `${recordId}-text`,
-      kind: "message",
-      role: fallbackRole,
-      title: fallbackRole,
-      text: mergedText,
-      images: images.length ? images : undefined,
-      timestamp,
-    });
-  }
+  flushMessage();
   return events;
 }
 

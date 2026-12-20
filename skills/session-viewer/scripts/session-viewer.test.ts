@@ -420,6 +420,27 @@ test("keeps Claude thinking content blocks", () => {
   assert.equal(doc.events.find((event) => event.kind === "reasoning")?.text, "visible thinking");
 });
 
+test("keeps Claude content blocks in source order", () => {
+  const doc = parse(JSON.stringify({
+    type: "assistant",
+    message: {
+      role: "assistant",
+      content: [
+        { type: "text", text: "before" },
+        { type: "thinking", text: "reason" },
+        { type: "tool_use", id: "call-1", name: "Bash", input: {} },
+        { type: "text", text: "after" },
+      ],
+    },
+  }));
+  assert.deepEqual(doc.events.map((event) => [event.kind, event.text]), [
+    ["message", "before"],
+    ["reasoning", "reason"],
+    ["tool_call", "{}"],
+    ["message", "after"],
+  ]);
+});
+
 test("parses Pi/OpenClaw message and tool result entries", () => {
   const doc = parse(
     [
