@@ -932,6 +932,22 @@ function renderViewer(html: string) {
   return elements;
 }
 
+test("raw HTML keeps Claude message segments around tool blocks", () => {
+  const rawText = JSON.stringify({
+    type: "assistant",
+    message: { role: "assistant", content: [
+      { type: "text", text: "before marker" },
+      { type: "thinking", text: "reason marker" },
+      { type: "tool_use", id: "call-1", name: "Bash", input: {} },
+      { type: "text", text: "after marker" },
+    ] },
+  });
+  const html = buildSessionViewerHtml(parse(rawText), { embedMode: "raw", rawText });
+  const rendered = renderViewer(html).get("events")!.innerHTML;
+  assert.ok(rendered.indexOf("before marker") < rendered.indexOf("reason marker"));
+  assert.ok(rendered.indexOf("reason marker") < rendered.indexOf("after marker"));
+});
+
 test("CLI bounds oversized JSONL reads and displays warnings in both exports", async (t) => {
   const dir = await fs.mkdtemp(path.join(os.tmpdir(), "session-viewer-bound-"));
   t.after(() => fs.rm(dir, { recursive: true, force: true }));
