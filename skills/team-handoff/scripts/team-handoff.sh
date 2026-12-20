@@ -1,6 +1,4 @@
 #!/usr/bin/env bash
-# Start, inspect, or archive worktree sessions on a shared OpenClaw Gateway as the
-# operator's own identity (Cloudflare Access token via an isolated CLI profile).
 set -euo pipefail
 
 CONFIG_FILE="${OPENCLAW_HANDOFF_ENV:-${XDG_CONFIG_HOME:-$HOME/.config}/openclaw/team-handoff.env}"
@@ -93,7 +91,6 @@ PY
 }
 
 gateway_call() {
-  # gateway_call <via> <method> <params-json>
   local via="$1" method="$2" params="$3"
   case "$via" in
     profile)
@@ -116,7 +113,6 @@ gateway_call() {
 }
 
 pretty_url() {
-  # pretty_url <agent> <label> <sessionKey>
   python3 - "$1" "$2" "$3" "$URL" <<'PY'
 import re, sys
 agent, label, key, base = sys.argv[1:5]
