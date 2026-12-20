@@ -40,10 +40,8 @@ class GitlinkBundleTests(unittest.TestCase):
             git(repo, 'update-index', '--cacheinfo', f'160000,{base},vendor/dependency')
             local = self.helper['local_bundle'](repo).text
             git(repo, 'commit', '-qm', 'bump pin and URL')
-            # Repository display settings cannot expand or suppress the link patch.
             git(repo, 'config', 'diff.submodule', 'log')
             git(repo, 'config', 'diff.ignoreSubmodules', 'all')
-            # Neither the working copy nor local config may replace frozen URLs.
             (repo / '.gitmodules').write_text('[invalid working tree\n')
             git(repo, 'config', 'submodule.different-name.url', 'https://wrong.invalid')
             for bundle in (local, self.helper['branch_bundle'](repo, base).text,
@@ -104,8 +102,6 @@ class GitlinkBundleTests(unittest.TestCase):
                 repo, old, base = self.fixture(Path(tmp))
                 target = repo / relative
                 if target.is_dir():
-                    # Replacing a gitlink with a file makes these bytes ordinary
-                    # source content, even when they look like a dirty pin.
                     target.rmdir()
                 text = 'Subproject commit ' + old + '-dirty\n'
                 target.write_bytes(text.encode())
