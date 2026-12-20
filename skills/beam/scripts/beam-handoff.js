@@ -69,8 +69,6 @@ export async function releaseSource(state, endpoint, payload, upload, { snapshot
       return published;
     }
     if (!/^[a-f0-9]{32}$/.test(published.publicationId)) {
-      // A definite snapshot-only receipt means nothing was transferred, so an
-      // implicit (default) handoff may restore the source instead of stranding it.
       if (snapshotFallback && published?.ok !== false && !Object.hasOwn(published, "publicationId")) {
         state.forgetUnpublished(endpoint, payload.beamId);
         return { ...published, snapshotFallback: true };
@@ -80,8 +78,6 @@ export async function releaseSource(state, endpoint, payload, upload, { snapshot
     state.publication(endpoint, payload.beamId, published.publicationId);
     row = state.get(endpoint, payload.beamId);
   }
-  // Persist the receiver incarnation before release. Retrying an uncertain
-  // release can only address that incarnation, never create another publication.
   const result = await upload({ ...frozen, handoffId: row.publication_id });
   if (!transferredReceipt(result) || result.handoff.id !== row.publication_id) {
     throw new Error("Handoff was not acknowledged for this publication; keep the source retired and reconcile its Beam link.");
