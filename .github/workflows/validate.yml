@@ -37,7 +37,7 @@ jobs:
         with:
           ref: ${{ github.event.pull_request.head.sha || github.sha }}
           persist-credentials: false
-      - uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: ${{ matrix.python }}
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
@@ -68,7 +68,11 @@ jobs:
         run: '"$PROOF_PYTHON" -B scripts/installed-autoreview.test.py --archives "$PROOF_ARCHIVES" --extras absent'
       - name: Install pinned optional proof dependencies
         shell: bash
-        run: '"$PROOF_PYTHON" -m pip install --only-binary=:all: Pillow==12.3.0 tomli==2.5.0'
+        run: >-
+          "$PROOF_PYTHON" -m pip install --only-binary=:all:
+          "Pillow==12.3.0; python_version < '3.11'"
+          "Pillow==13.0.0; python_version >= '3.11'"
+          tomli==2.5.0
       - name: Qualify real installed image decoder and TOML parser
         shell: bash
         run: '"$PROOF_PYTHON" -B scripts/installed-autoreview.test.py --archives "$PROOF_ARCHIVES" --extras present'
@@ -102,7 +106,7 @@ jobs:
         with:
           node-version: '26.15.1'
           cache: ${{ (matrix.group == 'all' || matrix.group == 'core') && 'npm' || '' }}
-      - uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: '3.14'
           cache: pip
@@ -123,12 +127,12 @@ jobs:
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: '26.15.1'
-      - uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: '3.14'
       - name: Install sandbox CLI
         run: |
-          npm install --prefix "$RUNNER_TEMP/autoreview-codex" --ignore-scripts --no-audit --no-fund @openai/codex@0.175.0
+          npm install --prefix "$RUNNER_TEMP/autoreview-codex" --ignore-scripts --no-audit --no-fund @openai/codex@0.179.0
           echo "$RUNNER_TEMP/autoreview-codex/node_modules/.bin" >> "$GITHUB_PATH"
       - name: Exercise native sandbox and Git boundaries without provider access
         run: |
