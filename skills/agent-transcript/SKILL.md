@@ -18,6 +18,12 @@ URL or deployment/test target. Do not offer separate exports.
 
 Default file discovery/rendering reads local Codex, Claude, Pi, and OpenClaw
 logs without network calls. Never upload raw logs.
+Use a new output path for each export. The helper refuses to overwrite existing
+files and creates owner-only files on POSIX. A message with a recognized
+credential assignment, named authentication header or sensitive link is
+omitted in full, including surrounding prose. Standalone token shapes such as
+a long Bearer or Basic value without a header name still get masked in place.
+Review previews locally for credentials before sending any text to a model.
 
 Resolve `TRANSCRIPT_SKILL_DIR` to the directory containing this `SKILL.md`.
 Invoke that installation without changing the consumer's working directory.
@@ -25,8 +31,9 @@ Invoke that installation without changing the consumer's working directory.
 ```bash
 "$TRANSCRIPT_SKILL_DIR/scripts/agent-transcript" find \
   --query "$PR_TITLE $BRANCH_OR_PR_URL" --cwd "$PWD" --since-days 14
+PRIVATE_OUTPUT=$(mktemp -d) || exit 1
 "$TRANSCRIPT_SKILL_DIR/scripts/agent-transcript" render \
-  --session "$SESSION_JSONL" --out /tmp/agent-transcript.md
+  --session "$SESSION_JSONL" --out "$PRIVATE_OUTPUT/agent-transcript.md"
 ```
 
 `find` scans the newest 400 matching logs by default; `--max-files N` widens

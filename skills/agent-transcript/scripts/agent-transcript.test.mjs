@@ -473,3 +473,203 @@ test("copied agent-transcript runs inside a CommonJS project without dependencie
   });
   assert.match(output, /Usage:/);
 });
+
+test("render and preview omit credential-bearing entries and retain adjacent dialogue", () => {
+  const dir = tempDir();
+  const session = path.join(dir, "session.jsonl");
+  const out = path.join(dir, "review.md");
+  const samples = [
+    "curl -su 'account:example-password' https://public.invalid",
+    "**Password**: example-markdown",
+    "`DB_PASSWORD` = example-backticks",
+    "curl -b sid=example-short https://public.invalid",
+    "curl --cookie 'sid=example-cookie' https://public.invalid",
+    '- name: "Cookie"\n  value: sid=example-quoted-yaml',
+    JSON.stringify({ value: "sid=example-reversed", name: "Cookie" }),
+    "- name: Cookie\n  value: sid=example-scalar",
+    '{"command":"export DB_PASSWORD=example-in-json"}',
+    JSON.stringify({ command: 'export DB_PASSWORD="prefix example-inner phrase"' }),
+    "curl -H 'Cookie: prefix" + "\\" + "\nexample-cookie-tail' https://public.invalid/continued",
+    JSON.stringify({ command: 'export DB_PASSWORD="prefix"example-adjacent' }),
+    "args=(\"Cookie: sid=prefix" + "\\" + "\nexample-array-tail\")",
+    "password: sample example-unquoted phrase",
+    "API_KEY=sample example-unquoted",
+    "{ name: 'Cookie', value: 'sid=example-node' }",
+    "https://public.invalid/file?X-Amz-Signature=example-signed",
+    "DJANGO_SECRET_KEY=example-django",
+    '{"secretKey":"example-stripe"}',
+    "  password: |-\n    example-line\n\n    example-second-line\n  field: still visible",
+    "SECRET_KEY_BASE=example-base",
+    "password: 'example''example-tail'",
+    "headers:\n  Set-Cookie:\n    - sid=example-sequence\n  Cookie: >-\n    sid=example-fold\n  result: finished",
+    "MYSQL_PWD=example-db",
+    "REDISCLI_AUTH=example-cache",
+    "Set-Cookie:\n- sid=example-item\nresponse: complete",
+    JSON.stringify({ name: "X-API-Key", value: "example-header" }),
+    "DOWNLOAD_TOKEN=https://public.invalid/?sig=" + "\\" + "\nexample-download",
+    "DB_PASSWORD=prefix'first\nexample-second-line'",
+    "https://example-user:prefix" + "\\" + "\nexample-fragment!@public.invalid/pr",
+    'curl https://public.invalid/file?token="example-quoted query"',
+    "DB_PASSWORD='example value with spaces'",
+    "SERVICE_PASSWORD=example,hidden-tail",
+    "export DB_PASSWORD='prefix','example-suffix with spaces'",
+    "DB_PASSWORD=prefix" + "\\" + "\nexample-continuation",
+    `export DB_PASSWORD='prefix'"example-joined text"`,
+    String.raw`API_KEY=first\ example-escaped-space`,
+    String.raw`curl -H "Cookie: sid=\"example-value\"" https://public.invalid/cookie`,
+    `curl -H 'Cookie: sid='"example-session" https://public.invalid/`,
+    "curl -H 'Authorization: Bearer example' https://public.invalid/status",
+    '{"client_secret":"example-json"}',
+    "Cookie: session=example-cookie; sid=example-second",
+    "Authorization: Bearer example-short",
+    JSON.stringify({ Cookie: "sid=example-json-cookie", body: "visible response" }),
+    JSON.stringify({ headers: [{ name: "Cookie", value: "sid=example-log" }, { name: "Accept", value: "test/plain" }] }),
+    JSON.stringify({ headers: JSON.stringify({ Cookie: "sid=example-escaped" }) }),
+    JSON.stringify({ "Set-Cookie": ["sid=example-first", "sid=example-second"], status: "visible status" }, null, 2),
+    JSON.stringify([["Cookie", "sid=example-pair"]], null, 2),
+    JSON.stringify({ headers: JSON.stringify([["Cookie", 'sid="example-quoted"']]) }),
+    JSON.stringify({ clientSecret: "example-client", refreshToken: "example-refresh", accessToken: "example-access" }),
+    JSON.stringify({ body: JSON.stringify({ client_secret: "example-nested" }) }),
+    "https://example-user:p'ass@code.example.invalid/pr",
+    '{"Authorization":"Basic example-json-basic"}',
+    "https://example-user:example-pass@code.example.invalid/1",
+    "https://example.invalid/?refresh_token=example-refresh",
+    "SERVICE_API_KEY=example-key",
+    'token: Bearer example-short',
+    'SECRET="unterminated example-with-spaces',
+    JSON.stringify({ command: 'curl https://public.invalid/?token="example-serialized"' }),
+    "DB_PASSWORD=" + "\\" + "\n$(\nprintf example-subshell\n)",
+  ];
+  writeJsonl(session, [
+    { type: "user", message: { content: "Review the export" } },
+    ...samples.map((value) => ({ type: "user", message: { content: "hidden-marker " + value } })),
+    { type: "assistant", message: { content: "Deployment completed" } },
+  ]);
+  run(["render", "--session", session, "--out", out]);
+  if (process.platform !== "win32") assert.equal(fs.statSync(out).mode & 0o077, 0);
+  const preview = run(["preview", "--session", session, "--title", "token=example-title"]);
+  for (const output of [fs.readFileSync(out, "utf8"), preview]) {
+    assert.match(output, /Review the export/);
+    assert.match(output, /Deployment completed/);
+    assert.match(output, /omitted: browser/);
+    assert.doesNotMatch(output, /hidden-marker|example[- ]/);
+  }
+});
+
+test("render keeps local ports and GitHub resource IDs next to prose", () => {
+  const session = path.join(tempDir(), "session.jsonl");
+  const lines = [
+    "[preview](http://localhost:3000)",
+    "Open http://localhost:3000.",
+    "See https://public.invalid/docs: start with the install guide.",
+    "http://localhost:3000/reports/2026-12-20",
+    "https://github.com/example/project/actions/runs/12345678901 (2026)",
+  ];
+  writeJsonl(session, lines.map((content) => ({ type: "user", message: { content } })));
+  const output = run(["render", "--session", session]);
+  for (const line of lines) assert.ok(output.includes(line), line);
+});
+
+test("HTML retains public resource links and omits sensitive URL metadata", () => {
+  const dir = tempDir();
+  const prs = path.join(dir, "prs.json");
+  const publicLinks = [
+    "https://gitlab.com/group/project/-/pipelines/1234567890",
+    "https://api.github.com/repos/example/project/check-runs/12345678901",
+    "https://api.github.com/repos/example/project/releases/assets/12345678901",
+    "https://github.com/example/project/pull/42/checks?check_suite_id=12345678901",
+    "http://192.0.2.123/pr/42",
+    "https://public.invalid/docs?tokenizer=auto&lang=en#usage",
+    "https://github.com/example/project/actions/runs/12345678901/artifacts/12345678901",
+    "https://github.com/example/project/pull/42#issuecomment-1234567890",
+    "https://github.com/example/project/pull/42#pullrequestreview-1234567890",
+  ];
+  const privateLinks = [
+    "https://public.invalid/search?q=202-555-0112x123",
+    "https://github.com/org/repo/blob/main/runs/2025550112",
+    "https://github.com/org/repo/blob/main/call_2025550112.json",
+    "https://github.com/search?q=2025550112_backup",
+    "https://ci.example.com/builds/42?contact_id=2025550112",
+    "https://github.com/org/repo/blob/main/call-logs/2025550112.json",
+    "https://public.invalid/?next=" + encodeURIComponent("https://github.com/search?q=2025550112"),
+    "https://github.com/search?q=2025550112",
+    "https://example-user:example-pass@code.example.invalid/pr/1",
+    "https://public.invalid/file?X-Amz-Signature=example-link",
+    "https://public.invalid/?%74oken=example-encoded",
+    "https://public.invalid/#access%5Ftoken=example-fragment",
+    "https://public.invalid/?user_session=example-sid",
+    "https://public.invalid/?next=sk-" + "a".repeat(24),
+    "https://public.invalid/contact?phone=%2B1%20202%20555%200112",
+    "https://public.invalid/contact?to=+12025550112",
+    "https://wa.me/12025550112",
+    "https://public.invalid/contact/(202) 555-0112",
+  ];
+  fs.writeFileSync(prs, JSON.stringify([...publicLinks, ...privateLinks].map((url) => ({ url }))));
+  const output = run(["html", "--prs", prs, "--root", dir]);
+  for (const url of publicLinks) assert.ok(output.includes(`href="${url.replaceAll("&", "&amp;")}"`), url);
+  assert.doesNotMatch(output, /example-|sk-aaaa|2025550112|555-0112|%20555%20/);
+});
+
+test("HTML omits credentials in unmatched PR metadata and never overwrites a file", () => {
+  const dir = tempDir();
+  const prs = path.join(dir, "prs.json");
+  const out = path.join(dir, "preview.html");
+  fs.writeFileSync(prs, JSON.stringify([{
+    title: "password=example-value",
+    url: "https://example.invalid/?access_token=example-query",
+    markdown: "example-extra",
+  }]));
+  const args = ["html", "--prs", prs, "--root", dir, "--out", out];
+  run(args);
+  assert.doesNotMatch(fs.readFileSync(out, "utf8"), /example-value|example-query|example-extra/);
+  fs.writeFileSync(out, "keep");
+  assert.throws(() => run(args, { stdio: "pipe" }));
+  assert.equal(fs.readFileSync(out, "utf8"), "keep");
+});
+
+test("render and HTML redact entire authorization values and private key blocks", () => {
+  const dir = tempDir();
+  const session = path.join(dir, "session.jsonl");
+  const prs = path.join(dir, "prs.json");
+  const text = [
+    "CHECK_EXPORT",
+    "token: Bearer abcdefghijklmnop",
+    "secret: Basic qrstuvwxyzABCDEFG",
+    "secret: -----BEGIN PRIVATE KEY-----",
+    "SYNTHETIC_KEY_BODY",
+    "-----END PRIVATE KEY-----",
+  ].join("\n");
+  writeJsonl(session, [
+    { type: "user", message: { role: "user", content: text } },
+    { type: "assistant", message: { role: "assistant", content: "END_MARKER" } },
+  ]);
+  fs.writeFileSync(prs, JSON.stringify([{ title: "CHECK_EXPORT", url: "https://example.invalid/pr/1" }]));
+  const html = ["html", "--prs", prs, "--root", dir, "--min-score", "1"];
+  for (const args of [["render", "--session", session], html]) {
+    const output = run(args, { env: { ...process.env, HOME: dir, CODEX_HOME: dir, CLAUDE_CONFIG_DIR: dir } });
+    assert.match(output, /END_MARKER/);
+    assert.doesNotMatch(output, /abcdefghijklmnop|qrstuvwxyzABCDEFG|SYNTHETIC_KEY_BODY/);
+  }
+  assert.throws(() => run([...html, "--max-read-bytes", "nope"]),
+    (error) => /--max-read-bytes must be a positive integer/.test(String(error.stderr)));
+});
+
+test("sensitive session markers still suppress the entire entry", () => {
+  const session = path.join(tempDir(), "session.jsonl");
+  writeJsonl(session, [
+    { type: "user", message: { content: "GH_TOKEN=$(cat <<EOF\nsynthetic-body\nEOF\n)" } },
+    { type: "assistant", message: { content: "synthetic-body uploadToken=example" } },
+    { type: "user", message: { content: "synthetic-body authenticity_token=example" } },
+    { type: "user", message: { content: "synthetic-body -----BEGIN PRIVATE KEY-----truncated" } },
+    { type: "user", message: { content: "DB_PASSWORD=$(cat <<EOF\nsynthetic-body\nEOF\n)" } },
+    { type: "user", message: { content: "-----BEGIN RSA PRIVATE KEY-----\n-----BEGIN PRIVATE KEY-----\n-----END RSA PRIVATE KEY-----\nsynthetic-body\n-----END PRIVATE KEY-----" } },
+    { type: "user", message: { content: "https://public.invalid/?user_session=sample\nsynthetic-body" } },
+    { type: "user", message: { content: "DB_PASSWORD=$(\nprintf synthetic-body\n)" } },
+    { type: "user", message: { content: 'curl https://sample:"synthetic-body"@public.invalid/repo' } },
+    { type: "assistant", message: { content: "Keep the next reply" } },
+  ]);
+  const output = run(["render", "--session", session]);
+  assert.doesNotMatch(output, /synthetic-body/);
+  assert.match(output, /omitted: browser/);
+  assert.match(output, /Keep the next reply/);
+});

@@ -27,6 +27,7 @@ The `beam` helper is self-contained. It does not require `agent-transcript`,
 4. It strips internal hook wrappers and redacts credentials, auth headers,
    private keys, email addresses, phone numbers (calendar dates such as
    `2026.12.06` stay readable), secret query parameters, and broad local paths.
+   Literal text such as `BEAMNETWORKURL0END` stays intact beside links.
 5. It uploads a closed, size-bounded JSON payload. The receiver exposes a passive
    transcript projection, not remote access to the local coding session.
 

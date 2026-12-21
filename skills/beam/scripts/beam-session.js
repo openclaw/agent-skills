@@ -346,20 +346,22 @@ function sanitizeNetworkUrl(url, stats) {
 }
 
 function transformWithoutHttpUrls(text, transform, stats) {
-  const urls = [];
-  const protectedText = text.replace(/\bhttps?:\/\/[^\s`"'<>]+/gi, (url) => {
-    const punctuation = /[\])},.;!?]+$/.exec(url)?.[0] ?? "";
-    const coreUrl = punctuation ? url.slice(0, -punctuation.length) : url;
-    const key = `BEAMNETWORKURL${urls.length}END`;
-    const sanitized = stats ? sanitizeNetworkUrl(coreUrl, stats) : coreUrl;
-    urls.push(`${sanitized}${punctuation}`);
+  const values = [];
+  const protectedText = text.replace(/BEAMNETWORKURL\d+END|\bhttps?:\/\/[^\s`"'<>]+/gi, (value) => {
+    const key = `BEAMNETWORKURL${values.length}END`;
+    if (stats && /^https?:/i.test(value)) {
+      const punctuation = /[\])},.;!?]+$/.exec(value)?.[0] ?? "";
+      const url = value.slice(0, value.length - punctuation.length);
+      value = sanitizeNetworkUrl(url, stats) + punctuation;
+    }
+    values.push(value);
     return key;
   });
   const transformed = transform(protectedText);
   if (typeof transformed !== "string") return transformed;
   return transformed.replace(
     /BEAMNETWORKURL(\d+)END/g,
-    (_match, index) => urls[Number(index)],
+    (match, index) => values[Number(index)] ?? match,
   );
 }
 
