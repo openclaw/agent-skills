@@ -2,15 +2,21 @@
 
 ## Unreleased
 
-- Preserve literal URL markers alongside links in Beam snapshots. Thanks @5UM-4N, @vashisht-k and @Kanzlemar. (#449, #450, #452)
+## 0.10.0 - 2026-12-21
+
+**Highlights:** Install shared skills with Node.js on macOS, Linux and Windows. Security fixes hide recognized credentials in transcript previews and protect exported files.
+
+- Install shared skills with Node.js on macOS, Linux and Windows. Listing, previewing and installing skills no longer require Python.
 - Omit messages with recognized credential assignments, headers and sensitive links from local transcript previews. Exports now require a fresh output path and use owner-only permissions on POSIX. Thanks @TheAngryPit. (#445)
+- Add `proof-video` for measured screenshot annotations and captioned video evidence.
 - Review committed `.json.gz` changes as decoded text with the same limits and Git provenance as compressed SQL. Thanks @keithce. (#432)
+- Compare two sets of Autoreview instructions on the same commits with the review harness’s `--replay` option. Thanks @daniel-lxs. (#441)
 - Preserve the order of Claude messages, thinking, tool calls and results in all session viewer modes. Thanks @dcaayushd. (#459, #460)
+- Preserve literal URL markers alongside links in Beam snapshots. Thanks @5UM-4N, @vashisht-k and @Kanzlemar. (#449, #450, #452)
+- Reject invalid transcript character limits before reading a session or replacing output.
 - Accept UTF-8 skill files with a leading byte order mark and report invalid encoding without skipping later files. Thanks @dcaayushd and @gee-46. (#436, #437, #451)
 - Keep the test runner working when the macOS temporary directory is a symlink. Thanks @JYunth. (#440)
-- Install shared skills with Node.js on macOS, Linux and Windows. Listing, previewing and installing skills no longer require Python.
-- Reject invalid transcript character limits before reading a session or replacing output.
-- Add `proof-video` for measured screenshot annotations and captioned video evidence.
+- Update validation and release tooling to Node.js 26.15.1 and check all push CI results before publishing source archives. (#453, #461)
 
 ## 0.9.1 - 2026-12-12
 
