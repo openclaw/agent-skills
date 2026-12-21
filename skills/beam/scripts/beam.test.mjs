@@ -1586,6 +1586,17 @@ test("sanitizer keeps calendar dates but still redacts phone numbers", () => {
   assert.equal(sanitizeVisibleText("call +1 415 555 0134 or 0412 345 678"), "call +[REDACTED_PHONE] or [REDACTED_PHONE]");
 });
 
+test("sanitizer distinguishes literal URL markers from links", () => {
+  for (const text of [
+    "see BEAMNETWORKURL0END for details",
+    "literal BEAMNETWORKURL0END and https://example.com/a",
+    "https://example.com/a, BEAMNETWORKURL0END BEAMNETWORKURL99END https://example.com/b.",
+    "BEAMNETWORKURL1END https://example.com/BEAMNETWORKURL0END",
+  ]) {
+    assert.equal(sanitizeVisibleText(text), text);
+  }
+});
+
 test("images and delivered files become visible asset placeholders without bytes or paths", () => {
   const dir = tempDir();
   const video = path.join(dir, "reviewer@example.test.mp4");

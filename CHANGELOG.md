@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Preserve literal URL markers alongside links in Beam snapshots. Thanks @5UM-4N, @vashisht-k and @Kanzlemar. (#449, #450, #452)
+- Omit messages with recognized credential assignments, headers and sensitive links from local transcript previews. Exports now require a fresh output path and use owner-only permissions on POSIX. Thanks @TheAngryPit. (#445)
 - Review committed `.json.gz` changes as decoded text with the same limits and Git provenance as compressed SQL. Thanks @keithce. (#432)
 - Preserve the order of Claude messages, thinking, tool calls and results in all session viewer modes. Thanks @dcaayushd. (#459, #460)
 - Accept UTF-8 skill files with a leading byte order mark and report invalid encoding without skipping later files. Thanks @dcaayushd and @gee-46. (#436, #437, #451)

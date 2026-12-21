@@ -308,20 +308,57 @@ function hasSetupBlob(text) {
   );
 }
 
+const omittedEntry = "[omitted: browser/session/auth internals; not useful for public PR transcript]";
+const credentialName = String.raw`[\w-]*(?:password|passwd|pwd|auth|secret|token|(?:access|api|private|secret)[_-]?key(?:[_-]?base)?)`;
+const fieldName = String.raw`(?:${credentialName}|(?:set-)?cookie|(?:proxy-)?authorization)`;
+const credentialField = new RegExp(
+  String.raw`(?<![\w-])${fieldName}(?:[*_~\x60]*\s*[:=]|\\?["']\s*[:,=])|\bname(?:\\?["'])?\s*:\s*(?:\\?["'])?${fieldName}\b`,
+  "i",
+);
+const sensitiveCurl = /\bcurl\b[^\r\n]*?\s(?:--(?:cookie|user|proxy-user|oauth2-bearer)(?:=|\s)|-[a-z]*[bu]\S*)/i;
+const credentialParam = new RegExp(String.raw`^(?:${credentialName}|phone|tel|mobile|key|sig|(?:x-(?:amz|goog)-)?signature)$`, "i");
+const keyStart = /-----BEGIN [A-Z ]*PRIVATE KEY-----/;
+const sensitiveSession = /\b(?:user_session|_gh_sess|__Host-user_session_same_site|GH_SESSION_TOKEN|GITHUB_TOKEN|GH_TOKEN|OPENAI_API_KEY|ANTHROPIC_API_KEY)\b|\/upload\/policies\/assets|uploadToken|authenticity_token/i;
+const resourceLink = /\bhttps?:\/\/(?:(?:api\.)?github\.com\/|[^\s`"<>|]+?\/(?:pipelines|builds|runs|artifacts|issues|pull|jobs)\/)[^\s`"<>|]+/gi;
+
+const githubResource = /^\/(?:repos\/)?[^/]+\/[^/]+\/(?:(?:actions\/)?runs\/(?:\d+\/(?:jobs?|artifacts|attempts)\/)?|check-(?:runs|suites)\/|actions\/(?:jobs|artifacts|workflows)\/|releases\/(?:assets\/)?|(?:issues|pulls?|discussions)\/(?:\d+\/reviews\/|comments\/)?|milestones\/|deployments\/)$/;
+const reviewAnchor = /^#(?:issuecomment|issue|pullrequestreview|discussion_r|event)-?$/;
+const checkId = /[?&]check_(?:run|suite)_id=$/;
+const phone = /(?<![a-z0-9])\+?\d[\d .()-]{7,}\d(?:(?:x|ext\.?)\s*\d+)?(?![a-z0-9])/gi;
+const resourceLinkOrPhone = new RegExp(`${resourceLink.source}|${phone.source}`, "gi");
+
 function redact(input, stats) {
-  let s = String(input ?? "");
+  const text = String(input ?? "");
+  const logical = text.replace(/\\\r?\n/g, "");
+  if (sensitiveCurl.test(logical)) return omittedEntry;
+  for (const match of logical.matchAll(/\bhttps?:\/\/[^\s`"<>|]+/gi)) {
+    if (match[0].endsWith(":") && /["'\x60]/.test(logical[match.index + match[0].length])) return omittedEntry;
+    const url = match[0].replace(/[)},.;!?:]+$/, "");
+    if (!previewLink(url)) return omittedEntry;
+  }
+  return redactText(text, stats);
+}
+
+function redactText(s, stats, resource) {
+  if (keyStart.test(s) || sensitiveSession.test(s) || credentialField.test(s)) return omittedEntry;
   const rules = [
-    [/-----BEGIN [A-Z ]*PRIVATE KEY-----[\s\S]*?-----END [A-Z ]*PRIVATE KEY-----/g, "[REDACTED_PRIVATE_KEY]"],
     [/sk-[A-Za-z0-9_-]{20,}/g, "[REDACTED_OPENAI_KEY]"],
     [/(gh[pousr]_[A-Za-z0-9_]{20,})/g, "[REDACTED_GITHUB_TOKEN]"],
     [/(AKIA[0-9A-Z]{16})/g, "[REDACTED_AWS_KEY]"],
     [/eyJ[A-Za-z0-9_-]{20,}\.[A-Za-z0-9_-]{20,}\.[A-Za-z0-9_-]{10,}/g, "[REDACTED_JWT]"],
     [/\b(?:Bearer|Basic)\s+[A-Za-z0-9._~+/=-]{16,}/gi, "[REDACTED_AUTH_HEADER]"],
     [/[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}/gi, "[REDACTED_EMAIL]"],
-    [/\b(?:\+?\d[\d .()-]{7,}\d)\b/g, "[REDACTED_PHONE]"],
+    [resource ? phone : resourceLinkOrPhone, (match, offset, text) => {
+      if (/^https?:/i.test(match) || /^\d{4}[-.]\d{2}[-.]\d{2}$/.test(match)) return match;
+      if (resource && /^\d+$/.test(match) && /^(?:[/?#&]|$)/.test(text.slice(offset + match.length))) {
+        const prefix = text.slice(0, offset);
+        if (resource(prefix)) return match;
+      }
+      return "[REDACTED_PHONE]";
+    }],
     [/\/Users\/[^\s`"'>)]+/g, "[LOCAL_PATH]"],
     [/~\/[^\s`"'>)]+/g, "[HOME_PATH]"],
-    [/([?&](?:token|key|secret|signature|sig|access_token|auth)=)[^\s`"'>&]+/gi, "$1[REDACTED]"],
+    [/([?&](?:token|key|secret|signature|x-(?:amz|goog)-signature|sig|access_token|auth)=)[^\s`"'>&]+/gi, "$1[REDACTED]"],
   ];
   for (const [re, repl] of rules) {
     const before = s;
@@ -333,11 +370,9 @@ function redact(input, stats) {
 
 function unsafe(text) {
   const patterns = [
-    /-----BEGIN [A-Z ]*PRIVATE KEY-----/,
+    keyStart,
     /\b(?:Bearer|Basic)\s+[A-Za-z0-9._~+/=-]{16,}/i,
-    /\b(?:user_session|_gh_sess|__Host-user_session_same_site|GH_SESSION_TOKEN)\b/i,
-    /\b(?:GITHUB_TOKEN|GH_TOKEN|OPENAI_API_KEY|ANTHROPIC_API_KEY)\b/,
-    /\/upload\/policies\/assets|uploadToken|authenticity_token/i,
+    sensitiveSession,
   ];
   return patterns.filter((pattern) => pattern.test(text)).map((pattern) => String(pattern));
 }
@@ -346,7 +381,7 @@ function normalizeEntry(role, text, stats, options = {}) {
   let t = redact(text, stats).replace(/\n{3,}/g, "\n\n").trim();
   if (!t) return null;
   if (hasSetupBlob(t)) t = "[instructions recap omitted; policy/config text, not task dialogue]";
-  if (unsafe(t).length) t = "[omitted: browser/session/auth internals; not useful for public PR transcript]";
+  if (unsafe(t).length) t = omittedEntry;
   const { entryMaxChars } = options;
   if (t.length > entryMaxChars) {
     t = `${t.slice(0, entryMaxChars).trimEnd()}\n...[truncated ${t.length - entryMaxChars} chars]`;
@@ -511,7 +546,7 @@ function renderSession(file, options = {}) {
     const dedupeKey = entry.replace(/\s+/g, " ").trim();
     if (seenEntries.has(dedupeKey)) continue;
     seenEntries.add(dedupeKey);
-    if (entry.includes("[omitted: browser/session/auth internals")) stats.omittedUnsafe++;
+    if (entry.includes(omittedEntry)) stats.omittedUnsafe++;
     items.push(entry);
     stats.entries++;
     if (role === "user") stats.user++;
@@ -664,7 +699,7 @@ async function renderThread(threadId, options = {}) {
       if (!role) continue;
       const entry = normalizeEntry(role, threadItemText(item), stats, options);
       if (!entry) continue;
-      if (entry.includes("[omitted: browser/session/auth internals")) stats.omittedUnsafe++;
+      if (entry.includes(omittedEntry)) stats.omittedUnsafe++;
       items.push(entry);
       stats.entries++;
       if (role === "user") stats.user++;
@@ -840,10 +875,39 @@ function escapeHtml(text) {
     .replaceAll('"', "&quot;");
 }
 
+function previewLink(value) {
+  if (!/^https?:\/\//i.test(value) || !URL.canParse(value)) return "";
+  const url = new URL(value);
+  if (url.username || url.password) return "";
+  const github = url.hostname === "github.com" || url.hostname === "api.github.com";
+  const resource = (prefix) => github
+    ? githubResource.test(prefix) || reviewAnchor.test(prefix) || checkId.test(prefix)
+    : /\/-\/(?:pipelines|jobs)\/$/.test(prefix);
+  const mask = (part) => redactText(part, { redactions: 0 }, resource);
+  const fields = [url.searchParams, new URLSearchParams(url.search.replaceAll("+", "%2B"))];
+  if (url.hash.includes("=")) fields.push(new URLSearchParams(url.hash.slice(1).replace(/^.*?\?/, "")));
+  for (const params of fields) {
+    for (const [name, value] of params) {
+      const pair = `?${name}=${value}`;
+      if (/https?:\/\//i.test(pair) || credentialParam.test(name) || mask(pair) !== pair) return "";
+    }
+  }
+  try {
+    for (const part of [url.pathname, url.search, url.hash]) {
+      const decoded = decodeURIComponent(part);
+      if (mask(decoded) !== decoded) return "";
+    }
+  } catch {
+    return "";
+  }
+  return url.origin + url.pathname + url.search + url.hash;
+}
+
 function htmlDocument(records) {
+  const clean = (value) => escapeHtml(redact(value, { redactions: 0 }));
   const rows = records
     .map((record) => `<section>
-<h2><a href="${escapeHtml(record.url || "")}">${escapeHtml(record.title || record.url || "PR")}</a></h2>
+<h2><a href="${escapeHtml(previewLink(record.url))}">${clean(record.title || record.url || "PR")}</a></h2>
 <p><code>${escapeHtml(record.session ? "[LOCAL_SESSION]" : "no session")}</code> score: ${escapeHtml(record.score ?? "")} safe: ${escapeHtml(record.safe ?? "")}</p>
 <pre>${escapeHtml(record.markdown || record.error || "")}</pre>
 </section>`)
@@ -864,8 +928,9 @@ ${rows}
 `;
 }
 
-function singlePreviewDocument(record) {
-  return htmlDocument([record]);
+function writeOutput(file, text) {
+  if (file) fs.writeFileSync(file, text, { mode: 0o600, flag: "wx" });
+  else process.stdout.write(text);
 }
 
 function readPrs(file) {
@@ -891,31 +956,28 @@ async function main() {
     if (!args.session) throw new Error("--session is required");
     const rendered = await renderTranscript(args);
     if (!rendered.safe) throw new Error(`unsafe transcript after redaction: ${rendered.unsafeAfter.join(", ")}`);
-    if (args.out) fs.writeFileSync(args.out, rendered.markdown);
-    else process.stdout.write(rendered.markdown);
+    writeOutput(args.out, rendered.markdown);
     return;
   }
   if (command === "render-thread") {
     if (!args["thread-id"] && !args.threadId) throw new Error("--thread-id is required");
     const rendered = await renderThread(args.threadId || args["thread-id"], args);
     if (!rendered.safe) throw new Error(`unsafe transcript after redaction: ${rendered.unsafeAfter.join(", ")}`);
-    if (args.out) fs.writeFileSync(args.out, rendered.markdown);
-    else process.stdout.write(rendered.markdown);
+    writeOutput(args.out, rendered.markdown);
     return;
   }
   if (command === "preview") {
     if (!args.session) throw new Error("--session is required");
     const rendered = await renderTranscript(args);
     if (!rendered.safe) throw new Error(`unsafe transcript after redaction: ${rendered.unsafeAfter.join(", ")}`);
-    const output = singlePreviewDocument({
+    const output = htmlDocument([{
       title: args.title || "Agent Transcript Preview",
       url: args.url || "",
       session: args.session,
       safe: rendered.safe,
       markdown: rendered.markdown,
-    });
-    if (args.out) fs.writeFileSync(args.out, output);
-    else process.stdout.write(output);
+    }]);
+    writeOutput(args.out, output);
     return;
   }
   if (command === "append-body") {
@@ -923,17 +985,17 @@ async function main() {
     const rendered = await renderTranscript(args);
     if (!rendered.safe) throw new Error(`unsafe transcript after redaction: ${rendered.unsafeAfter.join(", ")}`);
     const body = fs.readFileSync(args.body, "utf8");
-    const next = replaceSection(body, rendered.markdown);
-    if (args.out) fs.writeFileSync(args.out, next);
-    else process.stdout.write(next);
+    writeOutput(args.out, replaceSection(body, rendered.markdown));
     return;
   }
   if (command === "html") {
     if (!args.prs) throw new Error("--prs is required");
+    transcriptReadLimit(args);
     const records = [];
     const scanRecords = sessionScanRecords(args);
     const minScore = Number(args["min-score"] || 50);
     for (const pr of readPrs(args.prs)) {
+      const metadata = { title: pr.title, url: pr.url };
       const query = [pr.url, pr.number ? `#${pr.number}` : "", pr.number, pr.title, pr.headRefName, pr.headRefName || pr.branch]
         .filter(Boolean)
         .join(" ");
@@ -946,25 +1008,23 @@ async function main() {
         .filter((result) => result.score >= minScore)
         .sort((a, b) => b.score - a.score || b.mtime.localeCompare(a.mtime));
       if (!candidate) {
-        records.push({ ...pr, error: "No local session match found." });
+        records.push({ ...metadata, error: "No local session match found." });
         continue;
       }
       try {
         const rendered = await renderTranscript({ ...args, session: candidate.file, title: pr.title, url: pr.url });
         records.push({
-          ...pr,
+          ...metadata,
           session: candidate.file,
           score: candidate.score,
           safe: rendered.safe,
-          markdown: rendered.markdown,
+          markdown: rendered.safe ? rendered.markdown : "Transcript omitted after safety check. Review the source locally and retry with sanitized input.",
         });
-      } catch (error) {
-        records.push({ ...pr, session: candidate.file, score: candidate.score, error: String(error) });
+      } catch {
+        records.push({ ...metadata, session: candidate.file, score: candidate.score, error: "Session omitted. Check local file access and JSONL format, then retry." });
       }
     }
-    const output = htmlDocument(records);
-    if (args.out) fs.writeFileSync(args.out, output);
-    else process.stdout.write(output);
+    writeOutput(args.out, htmlDocument(records));
     return;
   }
   usage();
