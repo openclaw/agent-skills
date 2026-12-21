@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Review committed `.json.gz` changes as decoded text with the same limits and Git provenance as compressed SQL. Thanks @keithce. (#432)
 - Preserve the order of Claude messages, thinking, tool calls and results in all session viewer modes. Thanks @dcaayushd. (#459, #460)
 - Accept UTF-8 skill files with a leading byte order mark and report invalid encoding without skipping later files. Thanks @dcaayushd and @gee-46. (#436, #437, #451)
 - Keep the test runner working when the macOS temporary directory is a symlink. Thanks @JYunth. (#440)
