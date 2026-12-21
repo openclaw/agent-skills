@@ -10,6 +10,7 @@ const MARKER_END = "<!-- agent-transcript:end -->";
 const DEFAULT_MAX_CHARS = 50000;
 const DEFAULT_ENTRY_MAX_CHARS = 6000;
 const MAX_DISCOVERY_FILES = 20_000;
+const MAX_TRANSCRIPT_LINES = 12_000;
 const MAX_TRANSCRIPT_BYTES = 8 * 1024 * 1024;
 
 function usage() {
@@ -194,18 +195,18 @@ function transcriptReadLimit(options = {}) {
   return maxBytes;
 }
 
-function readJsonl(file, maxLines = 12000, maxBytes = MAX_TRANSCRIPT_BYTES) {
+function readJsonl(file, maxBytes) {
   const { text, truncated } = readBoundedText(file, maxBytes);
   const lines = text.split(/\n+/).filter(Boolean);
   const rows = [];
-  for (const line of lines.slice(0, maxLines)) {
+  for (const line of lines.slice(0, MAX_TRANSCRIPT_LINES)) {
     try {
       rows.push(JSON.parse(line));
     } catch {
       rows.push({ type: "unparsed", text: line });
     }
   }
-  return { rows, sourceTruncated: truncated || lines.length > maxLines };
+  return { rows, sourceTruncated: truncated || lines.length > MAX_TRANSCRIPT_LINES };
 }
 
 function sessionThreadId(file) {
@@ -244,14 +245,11 @@ function detectAgent(file, rows) {
 }
 
 function eventText(row) {
-  if (row?.type === "compacted_replacement_item") {
-    return stringContent(row.payload?.content || row.payload?.summary || row.payload?.arguments || row.payload?.output);
-  }
   if (row?.type === "event_msg") {
     const payload = row.payload || {};
     return stringContent(payload.message || payload.text_elements || payload.content);
   }
-  if (row?.type === "response_item") {
+  if (row?.type === "response_item" || row?.type === "compacted_replacement_item") {
     const payload = row.payload || {};
     return stringContent(payload.content || payload.summary || payload.arguments || payload.output);
   }
@@ -262,16 +260,6 @@ function eventText(row) {
 }
 
 function eventRole(row) {
-  if (row?.type === "compacted_replacement_item") {
-    const payload = row.payload || {};
-    if (payload.type === "function_call") return "tool";
-    if (payload.type === "function_call_output") return "tool_output";
-    if (payload.type === "reasoning" || payload.type === "compaction") return null;
-    if (payload.type === "web_search_call") return "web";
-    if (payload.role === "user") return "user";
-    if (payload.role === "assistant") return "assistant";
-    return null;
-  }
   if (row?.type === "event_msg") {
     const type = row.payload?.type;
     if (type === "user_message") return "user";
@@ -279,14 +267,16 @@ function eventRole(row) {
     if (type === "token_count" || type === "task_started" || type === "task_complete") return null;
     if (type === "web_search_end") return "web";
   }
-  if (row?.type === "response_item") {
+  if (row?.type === "response_item" || row?.type === "compacted_replacement_item") {
     const payload = row.payload || {};
     if (payload.type === "function_call") return "tool";
     if (payload.type === "function_call_output") return "tool_output";
     if (payload.type === "reasoning") return null;
+    if (row.type === "compacted_replacement_item" && payload.type === "compaction") return null;
     if (payload.type === "web_search_call") return "web";
     if (payload.role === "user") return "user";
     if (payload.role === "assistant") return "assistant";
+    if (row.type === "compacted_replacement_item") return null;
   }
   if (row?.type === "user") return "user";
   if (row?.type === "assistant") return "assistant";
@@ -377,7 +367,7 @@ function unsafe(text) {
   return patterns.filter((pattern) => pattern.test(text)).map((pattern) => String(pattern));
 }
 
-function normalizeEntry(role, text, stats, options = {}) {
+function normalizeEntry(role, text, stats, options) {
   let t = redact(text, stats).replace(/\n{3,}/g, "\n\n").trim();
   if (!t) return null;
   if (hasSetupBlob(t)) t = "[instructions recap omitted; policy/config text, not task dialogue]";
@@ -387,29 +377,6 @@ function normalizeEntry(role, text, stats, options = {}) {
     t = `${t.slice(0, entryMaxChars).trimEnd()}\n...[truncated ${t.length - entryMaxChars} chars]`;
   }
   return `[${role}]\n${t}`;
-}
-
-function entryRole(entry) {
-  const match = entry.match(/^\[([^\]]+)\]\n/);
-  return match ? match[1] : null;
-}
-
-function entryBody(entry) {
-  return entry.replace(/^\[[^\]]+\]\n/, "");
-}
-
-function coalesceEntries(entries) {
-  const coalesced = [];
-  for (const entry of entries) {
-    const role = entryRole(entry);
-    const body = entryBody(entry);
-    const last = coalesced[coalesced.length - 1];
-    if (last && role && entryRole(last) === role && role !== "tool summary" && entryBody(last) === body) {
-      continue;
-    }
-    coalesced.push(entry);
-  }
-  return coalesced;
 }
 
 function toolFamily(name) {
@@ -477,30 +444,15 @@ function compactToolSummary(familyCounts, dropped) {
   return `${calls}; raw tool outputs dropped: ${dropped}`;
 }
 
-function recountEntries(stats, entries) {
-  stats.rawEntries = stats.entries;
-  stats.entries = entries.length;
-  stats.user = entries.filter((entry) => entry.startsWith("[user]\n")).length;
-  stats.assistant = entries.filter((entry) => entry.startsWith("[assistant]\n")).length;
-}
-
 function expandCompactedReplacementItems(row) {
   if (row?.type !== "compacted") return [];
   const replacementHistory = row.payload?.replacement_history;
   if (!Array.isArray(replacementHistory)) return [];
-  return replacementHistory.map((item, index) => ({
-    type: "compacted_replacement_item",
-    payload: item,
-    timestamp: row.timestamp,
-    sourceLineType: row.type,
-    replacementIndex: index,
-  }));
+  return replacementHistory.map((payload) => ({ type: "compacted_replacement_item", payload }));
 }
 
-function renderSession(file, options = {}) {
-  const { rows, sourceTruncated } = readJsonl(file, 12000, transcriptReadLimit(options));
-  const agent = detectAgent(file, rows);
-  const stats = {
+function transcriptStats(agent, sourceTruncated) {
+  return {
     agent,
     sourceTruncated,
     entries: 0,
@@ -512,6 +464,11 @@ function renderSession(file, options = {}) {
     redactions: 0,
     omittedUnsafe: 0,
   };
+}
+
+function renderSession(file, options) {
+  const { rows, sourceTruncated } = readJsonl(file, transcriptReadLimit(options));
+  const stats = transcriptStats(detectAgent(file, rows), sourceTruncated);
   const toolCounts = new Map();
   const items = [];
   const seenEntries = new Set();
@@ -540,39 +497,41 @@ function renderSession(file, options = {}) {
       stats.web++;
       continue;
     }
-    const before = eventText(row);
-    const entry = normalizeEntry(role, before, stats, options);
+    const entry = normalizeEntry(role, eventText(row), stats, options);
     if (!entry) continue;
     const dedupeKey = entry.replace(/\s+/g, " ").trim();
     if (seenEntries.has(dedupeKey)) continue;
     seenEntries.add(dedupeKey);
-    if (entry.includes(omittedEntry)) stats.omittedUnsafe++;
     items.push(entry);
-    stats.entries++;
-    if (role === "user") stats.user++;
-    if (role === "assistant") stats.assistant++;
   }
   if (toolCounts.size) {
     items.push(`[tool summary]\n${compactToolSummary(toolCounts, stats.toolOutputsDropped)}`);
-    stats.entries++;
   }
-  const renderedItems = coalesceEntries(items);
-  recountEntries(stats, renderedItems);
+  return formatTranscript(items, stats, options);
+}
+
+function formatTranscript(items, stats, options, threadId) {
+  const entries = items.filter((entry, i) => entry !== items[i - 1]);
+  stats.rawEntries = items.length;
+  stats.omittedUnsafe = items.filter((entry) => entry.includes(omittedEntry)).length;
+  stats.entries = entries.length;
+  stats.user = entries.filter((entry) => entry.startsWith("[user]\n")).length;
+  stats.assistant = entries.filter((entry) => entry.startsWith("[assistant]\n")).length;
   const { maxChars } = options;
-  let joined = renderedItems.join("\n\n");
+  let joined = entries.join("\n\n");
   if (joined.length > maxChars) joined = `${joined.slice(0, maxChars).trimEnd()}\n\n...[transcript truncated to ${maxChars} chars]`;
   const headerBits = [options.title, options.url].filter(Boolean).join(" | ");
   const unsafeAfter = unsafe(joined);
-  const safe = unsafeAfter.length === 0;
+  const label = threadId ? "codex app-server" : `${stats.agent} session`;
   const markdown = `${MARKER_START}
 ## Agent Transcript
 
 <details>
-<summary>Redacted ${agent} session transcript${headerBits ? `: ${redact(headerBits, stats)}` : ""}</summary>
+<summary>Redacted ${label} transcript${headerBits ? `: ${redact(headerBits, stats)}` : ""}</summary>
 
 \`\`\`\`text
-source: [LOCAL_SESSION]
-${sourceTruncated ? "source truncated: the read or line limit omitted session content; this transcript is partial.\n" : ""}redaction: local paths, emails, phone-shaped strings, token-shaped strings, auth headers, auth query params
+source: ${threadId ? `codex app-server thread/read includeTurns\nthread: ${redact(threadId, stats)}` : "[LOCAL_SESSION]"}
+${stats.sourceTruncated ? "source truncated: the read or line limit omitted session content; this transcript is partial.\n" : ""}redaction: local paths, emails, phone-shaped strings, token-shaped strings, auth headers, auth query params
 omitted: raw tool outputs, system/developer prompts, local paths, secrets, browser/session/auth details
 stats: ${JSON.stringify(stats)}
 
@@ -582,7 +541,7 @@ ${joined}
 </details>
 ${MARKER_END}
 `;
-  return { file, agent, safe, unsafeAfter, stats, markdown };
+  return { safe: unsafeAfter.length === 0, unsafeAfter, markdown };
 }
 
 function appServerThreadRead(threadId) {
@@ -667,73 +626,21 @@ function appServerThreadRead(threadId) {
   });
 }
 
-function threadItemText(item) {
-  if (item?.type === "userMessage") return stringContent(item.content);
-  if (item?.type === "agentMessage") return stringContent(item.text);
-  return "";
-}
-
-function threadItemRole(item) {
-  if (item?.type === "userMessage") return "user";
-  if (item?.type === "agentMessage") return "assistant";
-  return null;
-}
-
-async function renderThread(threadId, options = {}) {
+async function renderThread(threadId, options) {
   const thread = await appServerThreadRead(threadId);
-  const stats = {
-    agent: "codex",
-    entries: 0,
-    user: 0,
-    assistant: 0,
-    toolCalls: 0,
-    toolOutputsDropped: 0,
-    web: 0,
-    redactions: 0,
-    omittedUnsafe: 0,
-  };
+  const stats = transcriptStats("codex");
   const items = [];
   for (const turn of thread.turns || []) {
     for (const item of turn.items || []) {
-      const role = threadItemRole(item);
-      if (!role) continue;
-      const entry = normalizeEntry(role, threadItemText(item), stats, options);
+      if (item?.type !== "userMessage" && item?.type !== "agentMessage") continue;
+      const user = item.type === "userMessage";
+      const text = stringContent(user ? item.content : item.text);
+      const entry = normalizeEntry(user ? "user" : "assistant", text, stats, options);
       if (!entry) continue;
-      if (entry.includes(omittedEntry)) stats.omittedUnsafe++;
       items.push(entry);
-      stats.entries++;
-      if (role === "user") stats.user++;
-      if (role === "assistant") stats.assistant++;
     }
   }
-  const renderedItems = coalesceEntries(items);
-  recountEntries(stats, renderedItems);
-  const { maxChars } = options;
-  let joined = renderedItems.join("\n\n");
-  if (joined.length > maxChars) joined = `${joined.slice(0, maxChars).trimEnd()}\n\n...[transcript truncated to ${maxChars} chars]`;
-  const headerBits = [options.title, options.url].filter(Boolean).join(" | ");
-  const unsafeAfter = unsafe(joined);
-  const safe = unsafeAfter.length === 0;
-  const markdown = `${MARKER_START}
-## Agent Transcript
-
-<details>
-<summary>Redacted codex app-server transcript${headerBits ? `: ${redact(headerBits, stats)}` : ""}</summary>
-
-\`\`\`\`text
-source: codex app-server thread/read includeTurns
-thread: ${redact(threadId, stats)}
-redaction: local paths, emails, phone-shaped strings, token-shaped strings, auth headers, auth query params
-omitted: raw tool outputs, system/developer prompts, local paths, secrets, browser/session/auth details
-stats: ${JSON.stringify(stats)}
-
-${joined}
-\`\`\`\`
-
-</details>
-${MARKER_END}
-`;
-  return { file: null, agent: "codex", safe, unsafeAfter, stats, markdown };
+  return formatTranscript(items, stats, options, threadId);
 }
 
 async function renderTranscript(options) {
@@ -952,40 +859,29 @@ async function main() {
   }
   args.maxChars = characterLimit(args, "maxChars", "max-chars", DEFAULT_MAX_CHARS);
   args.entryMaxChars = characterLimit(args, "entryMaxChars", "entry-max-chars", DEFAULT_ENTRY_MAX_CHARS);
-  if (command === "render") {
-    if (!args.session) throw new Error("--session is required");
+  if (["render", "render-thread", "preview", "append-body"].includes(command)) {
+    if (command === "render-thread") {
+      if (!args["thread-id"] && !args.threadId) throw new Error("--thread-id is required");
+    } else if (command === "append-body") {
+      if (!args.body || !args.session) throw new Error("--body and --session are required");
+    } else if (!args.session) {
+      throw new Error("--session is required");
+    }
     const rendered = await renderTranscript(args);
     if (!rendered.safe) throw new Error(`unsafe transcript after redaction: ${rendered.unsafeAfter.join(", ")}`);
-    writeOutput(args.out, rendered.markdown);
-    return;
-  }
-  if (command === "render-thread") {
-    if (!args["thread-id"] && !args.threadId) throw new Error("--thread-id is required");
-    const rendered = await renderThread(args.threadId || args["thread-id"], args);
-    if (!rendered.safe) throw new Error(`unsafe transcript after redaction: ${rendered.unsafeAfter.join(", ")}`);
-    writeOutput(args.out, rendered.markdown);
-    return;
-  }
-  if (command === "preview") {
-    if (!args.session) throw new Error("--session is required");
-    const rendered = await renderTranscript(args);
-    if (!rendered.safe) throw new Error(`unsafe transcript after redaction: ${rendered.unsafeAfter.join(", ")}`);
-    const output = htmlDocument([{
-      title: args.title || "Agent Transcript Preview",
-      url: args.url || "",
-      session: args.session,
-      safe: rendered.safe,
-      markdown: rendered.markdown,
-    }]);
+    let output = rendered.markdown;
+    if (command === "preview") {
+      output = htmlDocument([{
+        title: args.title || "Agent Transcript Preview",
+        url: args.url || "",
+        session: args.session,
+        safe: true,
+        markdown: rendered.markdown,
+      }]);
+    } else if (command === "append-body") {
+      output = replaceSection(fs.readFileSync(args.body, "utf8"), rendered.markdown);
+    }
     writeOutput(args.out, output);
-    return;
-  }
-  if (command === "append-body") {
-    if (!args.body || !args.session) throw new Error("--body and --session are required");
-    const rendered = await renderTranscript(args);
-    if (!rendered.safe) throw new Error(`unsafe transcript after redaction: ${rendered.unsafeAfter.join(", ")}`);
-    const body = fs.readFileSync(args.body, "utf8");
-    writeOutput(args.out, replaceSection(body, rendered.markdown));
     return;
   }
   if (command === "html") {
