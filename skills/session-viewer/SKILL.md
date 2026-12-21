@@ -41,6 +41,7 @@ node "$SESSION_VIEWER_SKILL_DIR/scripts/session-viewer.ts" --blank --out viewer.
 Defaults:
 
 - detects `codex`, `claude`, or `pi-openclaw`
+- preserves the order of Claude text, images, thinking and tool blocks in every mode
 - embeds normalized session data into one HTML file
 - keeps tool input/output text in the DOM so browser search can find it
 - reads the complete session file, preserving full history in both export modes

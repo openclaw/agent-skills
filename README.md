@@ -280,7 +280,9 @@ UTF-8 internally and is relayed through the caller’s text streams.
 
 For a quick frontmatter-only check, run `scripts/validate-skills`. It checks
 every `skills/*/SKILL.md` for YAML frontmatter plus required `name` and
-`description` strings. Frontmatter must be a mapping enclosed by standalone
+`description` strings. Save skills as UTF-8 with or without a leading byte order mark. The validator
+reports invalid encoding by path and continues checking the remaining skills.
+Frontmatter must be a mapping enclosed by standalone
 `---` lines; trailing spaces or tabs are allowed on the closing line.
 
 Session exports can contain sensitive conversation data. Treat `session-viewer`

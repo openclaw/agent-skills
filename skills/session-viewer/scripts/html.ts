@@ -347,19 +347,32 @@ ${viewerStyles}</style>
         const m = isObject(v.message) ? v.message : v;
         const role = m.role ?? v.type ?? "message";
         const content = m.content;
-        const images = imageBlocks(content);
-        const messageContent = Array.isArray(content) ? content.filter((block) => !(isObject(block) && block.type === "thinking")) : content;
-        const text = textBlocks(messageContent);
-        if (text || images.length) events.push({ id: "e" + record.line, kind: role === "system" ? "system" : "message", role, title: String(role), text, images: images.length ? images : undefined, timestamp: v.timestamp, raw: v });
-        for (const block of Array.isArray(content) ? content : []) {
-          if (!isObject(block)) continue;
-          if (block.type === "thinking" && (block.thinking ?? block.text ?? block.content)) events.push({ id: "e" + record.line + "-thinking", kind: "reasoning", title: "thinking", text: block.thinking ?? block.text ?? block.content, timestamp: v.timestamp, raw: block });
+        const segment = [];
+        let messageIndex = 0;
+        const flushMessage = () => {
+          if (!segment.length) return;
+          const blocks = segment.splice(0);
+          const images = imageBlocks(blocks);
+          const text = textBlocks(blocks);
+          if (!text && !images.length) return;
+          const id = "e" + record.line + (messageIndex ? "-text-" + messageIndex : "");
+          events.push({ id, kind: role === "system" ? "system" : "message", role, title: String(role), text, images: images.length ? images : undefined, timestamp: v.timestamp, raw: messageIndex ? blocks : v });
+          messageIndex++;
+        };
+        for (const block of arrayOrSingle(content)) {
+          if (!isObject(block) || !["thinking", "tool_use", "tool_result"].includes(block.type)) {
+            segment.push(block);
+            continue;
+          }
+          flushMessage();
+          if (block.type === "thinking" && (block.thinking ?? block.text ?? block.content)) events.push({ id: "e" + record.line + "-thinking-" + events.length, kind: "reasoning", title: "thinking", text: block.thinking ?? block.text ?? block.content, timestamp: v.timestamp, raw: block });
           if (block.type === "tool_use") events.push({ id: "e" + record.line + "-tool-" + events.length, kind: "tool_call", title: "tool call: " + (block.name ?? "tool"), text: pretty(block.input), timestamp: v.timestamp, callId: block.id, toolName: block.name, status: "running", raw: block });
           if (block.type === "tool_result") {
             const images = imageBlocks(block.content);
             events.push({ id: "e" + record.line + "-result-" + events.length, kind: "tool_result", title: "tool result" + (block.tool_use_id ? ": " + block.tool_use_id : ""), text: textBlocks(block.content) || (images.length ? "" : pretty(block.content)), images: images.length ? images : undefined, timestamp: v.timestamp, callId: block.tool_use_id, status: block.is_error ? "error" : "ok", raw: block });
           }
         }
+        flushMessage();
       }
     }
     return { format, title: meta.id || meta.summary || name, meta, events: expandMemoryCitations(events), warnings: [] };
