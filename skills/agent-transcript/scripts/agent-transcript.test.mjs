@@ -673,3 +673,46 @@ test("sensitive session markers still suppress the entire entry", () => {
   assert.match(output, /omitted: browser/);
   assert.match(output, /Keep the next reply/);
 });
+
+test("render keeps compacted dialogue distinct from duplicate response items", () => {
+  const session = path.join(tempDir(), "session.jsonl");
+  writeJsonl(session, [
+    { type: "compacted", payload: { replacement_history: [
+      { role: "user", content: "Earlier question" },
+      { role: "assistant", content: "Earlier answer" },
+      { type: "compaction", role: "assistant", content: "hidden summary" },
+      { type: "reasoning", role: "assistant", content: "hidden notes" },
+    ] } },
+    { type: "event_msg", payload: { type: "user_message", message: "New question" } },
+    { type: "response_item", payload: { role: "user", content: "duplicate" } },
+  ]);
+  const output = run(["render", "--session", session]);
+  assert.match(output, /Earlier question[\s\S]*Earlier answer[\s\S]*New question/);
+  assert.doesNotMatch(output, /hidden|duplicate/);
+});
+
+test("render-thread coalesces adjacent messages and retains the original entry count", () => {
+  const fixture = path.join(tempDir(), "server.mjs");
+  fs.writeFileSync(fixture, `
+    import childProcess from "node:child_process";
+    import { syncBuiltinESMExports } from "node:module";
+    const { spawn } = childProcess;
+    childProcess.spawn = () => spawn(process.execPath, ["-e", \`
+      const lines = require("node:readline").createInterface({ input: process.stdin });
+      lines.on("line", line => {
+        const { id } = JSON.parse(line);
+        if (id === 1) console.log(JSON.stringify({ id, result: {} }));
+        const answer = { type: "agentMessage", text: "Checked" };
+        const items = [{ type: "userMessage", content: "Question" }, answer, answer];
+        if (id === 2) console.log(JSON.stringify({ id, result: { thread: { turns: [{ items }] } } }));
+      });
+    \`]);
+    syncBuiltinESMExports();
+  `);
+  const output = execFileSync(process.execPath, ["--import", pathToFileURL(fixture).href, script,
+    "render-thread", "--thread-id", "fixture"], { encoding: "utf8", timeout: 10_000 });
+  assert.match(output, /thread: fixture/);
+  assert.equal(output.match(/Checked/g)?.length, 1);
+  const stats = JSON.parse(output.match(/^stats: (.+)$/m)[1]);
+  assert.deepEqual([stats.rawEntries, stats.entries, stats.user, stats.assistant], [3, 2, 1, 1]);
+});
