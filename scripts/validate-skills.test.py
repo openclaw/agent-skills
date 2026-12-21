@@ -13,7 +13,7 @@ SCRIPT = Path(__file__).with_name("validate-skills")
 
 class ValidateSkillsTest(unittest.TestCase):
     def run_validator(
-        self, skills: dict[str, str] | None
+        self, skills: dict[str, str | bytes] | None
     ) -> subprocess.CompletedProcess[str]:
         with tempfile.TemporaryDirectory() as tmp:
             repo = Path(tmp) / "repo"
@@ -22,7 +22,8 @@ class ValidateSkillsTest(unittest.TestCase):
             for name, content in (skills or {}).items():
                 skill_dir = repo / "skills" / name
                 skill_dir.mkdir(parents=True)
-                (skill_dir / "SKILL.md").write_text(content, encoding="utf-8")
+                data = content.encode("utf-8") if isinstance(content, str) else content
+                (skill_dir / "SKILL.md").write_bytes(data)
             return subprocess.run(
                 [sys.executable, str(repo / "scripts" / "validate-skills")],
                 check=False,
@@ -42,6 +43,14 @@ class ValidateSkillsTest(unittest.TestCase):
 
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(result.stdout, "validated 1 skills\n")
+
+    def test_utf8_bom_before_frontmatter(self) -> None:
+        for newline in ("\n", "\r\n", "\r"):
+            with self.subTest(newline=newline):
+                text = newline.join(["\ufeff---", "name: sample", "description: Example", "---", ""])
+                result = self.run_validator({"sample": text})
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual(result.stdout, "validated 1 skills\n")
 
     def test_missing_frontmatter(self) -> None:
         result = self.run_validator({"sample": "# Sample\n"})
@@ -84,6 +93,21 @@ class ValidateSkillsTest(unittest.TestCase):
 
         self.assertEqual(result.returncode, 1)
         self.assertIn("invalid YAML", result.stderr)
+
+    def test_invalid_utf8_is_reported_without_stopping_validation(self) -> None:
+        result = self.run_validator(
+            {
+                "bad-encoding": b"---\nname: bad-encoding\ndescription: \xff\n---\n",
+                "missing-frontmatter": "# Missing frontmatter\n",
+            }
+        )
+
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("SKILL.md must be valid UTF-8", result.stderr)
+        self.assertIn("bad-encoding", result.stderr)
+        self.assertIn("missing YAML frontmatter", result.stderr)
+        self.assertIn("missing-frontmatter", result.stderr)
+        self.assertNotIn("Traceback", result.stderr)
 
     def test_frontmatter_must_be_mapping(self) -> None:
         result = self.run_validator({"sample": "---\n- sample\n---\n"})

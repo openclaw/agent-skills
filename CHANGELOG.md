@@ -2,8 +2,10 @@
 
 ## Unreleased
 
+- Preserve the order of Claude messages, thinking, tool calls and results in all session viewer modes. Thanks @dcaayushd. (#459, #460)
+- Accept UTF-8 skill files with a leading byte order mark and report invalid encoding without skipping later files. Thanks @dcaayushd and @gee-46. (#436, #437, #451)
+- Keep the test runner working when the macOS temporary directory is a symlink. Thanks @JYunth. (#440)
 - Install shared skills with Node.js on macOS, Linux and Windows. Listing, previewing and installing skills no longer require Python.
-
 - Reject invalid transcript character limits before reading a session or replacing output.
 - Add `proof-video` for measured screenshot annotations and captioned video evidence.
 

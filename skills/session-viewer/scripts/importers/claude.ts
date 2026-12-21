@@ -1,5 +1,4 @@
 import {
-  compactText,
   expandMemoryCitationEvents,
   firstText,
   imageAttachmentsFromContent,
@@ -41,29 +40,46 @@ function parseContentBlocks(
   }
 
   const events: SessionEvent[] = [];
-  const textParts: string[] = [];
-  const images = imageAttachmentsFromContent(content);
-  let textIndex = 0;
+  const segment: unknown[] = [];
+  let messageIndex = 0;
+  let blockIndex = 0;
+
+  function flushMessage() {
+    if (!segment.length) return;
+    const blocks = segment.splice(0);
+    const text = textFromContentBlocks(blocks);
+    const images = imageAttachmentsFromContent(blocks);
+    if (!text && !images.length) return;
+    events.push({
+      id: `${recordId}-text${messageIndex || ""}`,
+      kind: "message",
+      role: fallbackRole,
+      title: fallbackRole,
+      text,
+      images: images.length ? images : undefined,
+      timestamp,
+      raw: messageIndex ? blocks : undefined,
+    });
+    messageIndex++;
+  }
 
   for (const block of content) {
-    if (!isRecord(block)) {
+    if (
+      !isRecord(block) ||
+      (block.type !== "thinking" && block.type !== "tool_use" && block.type !== "tool_result")
+    ) {
+      segment.push(block);
       continue;
     }
-    const type = stringValue(block.type);
-    if (type === "text") {
-      const text = stringValue(block.text);
-      if (text) {
-        textParts.push(text);
-      }
-      continue;
-    }
+    flushMessage();
+    const type = block.type;
     if (type === "thinking") {
       const text = firstText(block, ["thinking", "text", "content"]);
       if (!text) {
         continue;
       }
       events.push({
-        id: `${recordId}-thinking-${textIndex++}`,
+        id: `${recordId}-thinking-${blockIndex++}`,
         kind: "reasoning",
         title: "thinking",
         text,
@@ -75,7 +91,7 @@ function parseContentBlocks(
     if (type === "tool_use") {
       const name = stringValue(block.name) ?? "tool_use";
       events.push({
-        id: `${recordId}-tool-${textIndex++}`,
+        id: `${recordId}-tool-${blockIndex++}`,
         kind: "tool_call",
         title: `tool call: ${name}`,
         text: pretty(block.input),
@@ -93,7 +109,7 @@ function parseContentBlocks(
         textFromContentBlocks(block.content) ||
         (images.length ? "" : pretty(block.content ?? block));
       events.push({
-        id: `${recordId}-result-${textIndex++}`,
+        id: `${recordId}-result-${blockIndex++}`,
         kind: "tool_result",
         title: stringValue(block.tool_use_id)
           ? `tool result: ${stringValue(block.tool_use_id)}`
@@ -105,26 +121,10 @@ function parseContentBlocks(
         status: block.is_error === true ? "error" : "ok",
         raw: block,
       });
-      continue;
-    }
-    const text = textFromContentBlocks([block]);
-    if (text) {
-      textParts.push(text);
     }
   }
 
-  const mergedText = compactText(textParts);
-  if (mergedText || images.length > 0) {
-    events.unshift({
-      id: `${recordId}-text`,
-      kind: "message",
-      role: fallbackRole,
-      title: fallbackRole,
-      text: mergedText,
-      images: images.length ? images : undefined,
-      timestamp,
-    });
-  }
+  flushMessage();
   return events;
 }
 

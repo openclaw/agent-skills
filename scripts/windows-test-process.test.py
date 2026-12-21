@@ -791,7 +791,7 @@ class WindowsTestProcessTests(unittest.TestCase):
             data = json.loads(output.read_text(encoding="utf-8"))
             self.assertEqual(data["executable"], sys.executable)
             self.assertEqual(data["argv"], [script.name, *arguments])
-            self.assertEqual(Path(data["cwd"]), root)
+            self.assertTrue(root.samefile(data["cwd"]), data["cwd"])
             self.assertEqual(data["environment"], "preserved")
             self.assertEqual(data["ambient_python_verbose"], os.environ.get("PYTHONVERBOSE"))
             self.assertEqual(data["stdin"], "stdin witness")

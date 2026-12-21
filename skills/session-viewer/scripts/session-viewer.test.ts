@@ -911,6 +911,40 @@ function renderViewer(html: string) {
   return elements;
 }
 
+test("Claude keeps text and images with their segments across thinking and tools", () => {
+  const image = (name: string) => ({ type: "image", url: "https://example.test/" + name + ".png" });
+  const rawText = JSON.stringify({
+    type: "assistant",
+    message: { role: "assistant", content: [
+      { type: "text", text: "before" }, image("first"),
+      { type: "thinking", thinking: "consider" },
+      { type: "tool_use", id: "call", name: "Read", input: {} },
+      { type: "text", text: "next" }, { type: "text", text: "step" },
+      { type: "tool_result", tool_use_id: "call", content: [image("result")] },
+      image("last"),
+    ] },
+  });
+  const doc = parse(rawText);
+  assert.deepEqual(doc.events.map((event) => [event.kind, event.text, event.images?.[0]?.src]), [
+    ["message", "before", "https://example.test/first.png"],
+    ["reasoning", "consider", undefined],
+    ["tool_call", "{}", undefined],
+    ["message", "next\n\nstep", undefined],
+    ["tool_result", "", "https://example.test/result.png"],
+    ["message", "", "https://example.test/last.png"],
+  ]);
+  assert.equal(new Set(doc.events.map((event) => event.id)).size, doc.events.length);
+  assert.deepEqual(doc.events[0].raw, JSON.parse(rawText));
+  assert.deepEqual(doc.events.at(-1)?.raw, [image("last")]);
+  for (const embedMode of ["normalized", "raw"] as const) {
+    const html = buildSessionViewerHtml(doc, { embedMode, rawText });
+    const rendered = renderViewer(html).get("events")!.innerHTML;
+    const kinds = [...rendered.matchAll(/data-kind="([^"]+)"/gu)]
+      .map((match) => match[1]).filter((kind) => kind !== "work");
+    assert.deepEqual(kinds, doc.events.map((event) => event.kind));
+  }
+});
+
 test("CLI bounds oversized JSONL reads and displays warnings in both exports", async (t) => {
   const dir = await fs.mkdtemp(path.join(os.tmpdir(), "session-viewer-bound-"));
   t.after(() => fs.rm(dir, { recursive: true, force: true }));
