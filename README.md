@@ -217,7 +217,9 @@ python scripts/check-skills
 
 The check command runs frontmatter validation, syntax checks, all Python and
 Node tests, and `npm run typecheck` for the session viewer. The Node packages
-are development-only; installed skills do not need `npm install`. The separate
+are development-only. Use npm 11.19.1 or newer for dependency updates so the
+seven-day release age applies when npm resolves new versions. Installed skills
+do not need `npm install`. The separate
 macOS CI job uses the `xcode-27` Apple Silicon runner and installs a pinned Codex CLI to exercise native sandbox access
 controls without a reviewer account or provider request.
 

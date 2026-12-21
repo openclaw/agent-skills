@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Require npm releases to be at least seven days old when resolving development dependencies.
+
 ## 0.10.0 - 2026-12-21
 
 **Highlights:** Install shared skills with Node.js on macOS, Linux and Windows. Security fixes hide recognized credentials in transcript previews and protect exported files.
