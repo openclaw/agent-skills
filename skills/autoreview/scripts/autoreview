@@ -5,6 +5,7 @@ import argparse
 import base64
 import binascii
 import bisect
+import codecs
 import contextlib
 import copy
 import functools
@@ -31,7 +32,8 @@ import unicodedata
 import urllib.parse
 import warnings
 import zlib
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Iterable, Sequence
+from contextvars import ContextVar
 from pathlib import Path, PurePosixPath
 from typing import Any, BinaryIO, NamedTuple
 
@@ -191,8 +193,257 @@ FULL_DATASET_CHANGE_DIVISOR = 16
 MAX_REVIEW_CHUNK_CONTEXT_BYTES = 64_000
 
 
+BLOCK_BYTES = 64 * 1024
+capture_file: ContextVar[BinaryIO | None] = ContextVar("capture_file", default=None)
+
+
+def capture_spool(repo: Path) -> BinaryIO:
+    root = safe_temp_root(repo)
+    if os.name != "nt":
+        return tempfile.TemporaryFile(dir=root)
+
+    import _winapi
+    import msvcrt
+
+    path = root / f"autoreview-{secrets.token_hex(16)}.tmp"
+    create_new = 1
+    delete_on_close = 0x04000000
+    share_none = 0
+    handle = _winapi.CreateFile(
+        str(path), _winapi.GENERIC_READ | _winapi.GENERIC_WRITE, share_none,
+        _winapi.NULL, create_new, delete_on_close, _winapi.NULL,
+    )
+    try:
+        fd = msvcrt.open_osfhandle(handle, os.O_BINARY | os.O_RDWR | os.O_NOINHERIT)
+    except BaseException:
+        _winapi.CloseHandle(handle)
+        raise
+    return os.fdopen(fd, "w+b")
+
+
+@contextlib.contextmanager
+def capture_storage(repo: Path):
+    with capture_spool(repo) as file:
+        token = capture_file.set(file)
+        try:
+            yield file
+        finally:
+            capture_file.reset(token)
+
+
+@contextlib.contextmanager
+def temporary_capture():
+    file = capture_file.get()
+    mark = file.seek(0, os.SEEK_END) if file else 0
+    try:
+        yield
+    finally:
+        if file:
+            file.truncate(mark)
+
+
+class Frozen:
+    __slots__ = ("file", "start", "size")
+
+    def __init__(self, file: BinaryIO, start: int, size: int):
+        self.file = file
+        self.start = start
+        self.size = size
+
+    def __bool__(self):
+        return bool(self.size)
+
+    def __eq__(self, other):
+        if not isinstance(other, (str, Frozen)):
+            return NotImplemented
+        return self.size == utf8_size(other) and all(
+            a == b for a, b in zip(self.blocks(), byte_blocks(other), strict=True)
+        )
+
+    def span(self, start: int, end: int):
+        if not 0 <= start <= end <= self.size:
+            raise SystemExit("invalid frozen input range")
+        return Frozen(self.file, self.start + start, end - start)
+
+    def read(self, start: int, size: int) -> bytes:
+        self.file.seek(self.start + start)
+        block = self.file.read(size)
+        if len(block) != size:
+            raise SystemExit("incomplete frozen review input")
+        return block
+
+    def blocks(self):
+        for start in range(0, self.size, BLOCK_BYTES):
+            yield self.read(start, min(BLOCK_BYTES, self.size - start))
+
+    def startswith(self, prefix: str):
+        raw = prefix.encode()
+        return self.size >= len(raw) and self.read(0, len(raw)) == raw
+
+    def find(self, needle: bytes, start: int = 0) -> int:
+        overlap = b""
+        for block in self.span(start, self.size).blocks():
+            data = overlap + block
+            index = data.find(needle)
+            if index >= 0:
+                return start + index - len(overlap)
+            overlap = data[len(data) - len(needle) + 1:]
+            start += len(block)
+        return -1
+
+
+Text = str | Frozen
+
+
+class TextParts:
+    __slots__ = ("parts", "size")
+
+    def __init__(self, parts: tuple[Text | TextParts, ...]):
+        self.parts = parts
+        self.size = sum(map(utf8_size, parts))
+
+
+Rendered = Text | TextParts
+
+
+def compose(separator: str, parts: Iterable[Rendered]) -> Rendered:
+    if capture_file.get() is None:
+        return separator.join(parts)
+    items = []
+    for part in parts:
+        if separator and items:
+            items.append(separator)
+        items.append(part)
+    return TextParts(tuple(items))
+
+
+def byte_blocks(value: Rendered | bytes):
+    if isinstance(value, TextParts):
+        for part in value.parts:
+            yield from byte_blocks(part)
+    elif isinstance(value, Frozen):
+        yield from value.blocks()
+    else:
+        data = value if isinstance(value, bytes) else value.encode()
+        for start in range(0, len(data), BLOCK_BYTES):
+            yield data[start:start + BLOCK_BYTES]
+
+
+def store_bytes(blocks: Iterable[bytes]) -> bytes | Frozen:
+    file = capture_file.get()
+    if file is None:
+        return b"".join(blocks)
+    start = file.seek(0, os.SEEK_END)
+    size = 0
+    buffer = bytearray()
+
+    def flush():
+        nonlocal size
+        file.seek(start + size)
+        if file.write(buffer) != len(buffer):
+            raise SystemExit("incomplete write to review capture storage")
+        size += len(buffer)
+        buffer.clear()
+
+    for block in blocks:
+        buffer.extend(block)
+        if len(buffer) >= BLOCK_BYTES:
+            flush()
+    if buffer:
+        flush()
+    return Frozen(file, start, size)
+
+
+def join_text(separator: str, parts: Iterable[Rendered]) -> Text:
+    if capture_file.get() is None:
+        return separator.join(parts)
+
+    def blocks():
+        for index, part in enumerate(parts):
+            if index:
+                yield separator.encode()
+            yield from byte_blocks(part)
+
+    return store_bytes(blocks())
+
+
+def text_digest(value: Rendered | bytes) -> str:
+    digest = hashlib.sha256()
+    for block in byte_blocks(value):
+        digest.update(block)
+    return digest.hexdigest()
+
+
+def decoded_blocks(value: Rendered | bytes):
+    decoder = codecs.getincrementaldecoder("utf-8")()
+    for block in byte_blocks(value):
+        yield decoder.decode(block)
+    yield decoder.decode(b"", final=True)
+
+
+def validated_text(data: bytes | Frozen, *, binary_allowed: bool = False) -> Text:
+    if isinstance(data, bytes):
+        if not binary_allowed and b"\0" in data:
+            raise ValueError("binary file")
+        return data.decode("utf-8")
+    for block in decoded_blocks(data):
+        if not binary_allowed and "\0" in block:
+            raise ValueError("binary file")
+    return data
+
+
+def materialize(text: Rendered) -> str:
+    if isinstance(text, TextParts):
+        return "".join(map(materialize, text.parts))
+    return text if isinstance(text, str) else text.read(0, text.size).decode()
+
+
+def byte_slice(text: Text, start: int, end: int) -> Text:
+    if isinstance(text, Frozen):
+        return text.span(start, end)
+    return text.encode()[start:end].decode()
+
+
+def iter_lines(text: Text):
+    if isinstance(text, str):
+        start = 0
+        while (end := text.find("\n", start)) >= 0:
+            yield text[start:end + 1]
+            start = end + 1
+        if start < len(text):
+            yield text[start:]
+        return
+    offset = start = 0
+    for block in text.blocks():
+        position = 0
+        while (index := block.find(b"\n", position)) >= 0:
+            end = offset + index + 1
+            if start >= offset:
+                yield block[position:index + 1].decode()
+            else:
+                yield text.span(start, end)
+            start = end
+            position = index + 1
+        offset += len(block)
+    if start < text.size:
+        yield text.span(start, text.size)
+
+
+def line_prefix(line: Text) -> str:
+    if isinstance(line, str):
+        return line
+    return codecs.getincrementaldecoder("utf-8")().decode(
+        line.read(0, min(line.size, MAX_REVIEW_CHUNK_CONTEXT_BYTES + 4))
+    )
+
+
+def json_string_body(text: Rendered, *, ascii_only: bool = True):
+    for block in decoded_blocks(text):
+        yield json.dumps(block, ensure_ascii=ascii_only)[1:-1]
+
+
 class ReviewChunk(NamedTuple):
-    content: str
+    content: Text
     context: str = ""
     byte_offset: int = 0
     sources: tuple[MixedPath, ...] = ()
@@ -201,7 +452,7 @@ class ReviewChunk(NamedTuple):
 
 class ReviewDataset(NamedTuple):
     path: str
-    content: str
+    content: Text
     byte_offset: int = 0
     provenance: tuple[str, str, str] | None = None
 
@@ -214,7 +465,7 @@ class ImageEvidence(NamedTuple):
 
 
 class CapturedBundle(NamedTuple):
-    text: str
+    text: Text
     paths: set[str]
     mixed: tuple[MixedPath, ...] = ()
     spans: tuple[SourceSpan, ...] = ()
@@ -223,7 +474,7 @@ class CapturedBundle(NamedTuple):
     base: str | None = None
     branch_paths: tuple[str, ...] = ()
     branch_raw: str = ""
-    branch_patch: str = ""
+    branch_patch: Text = ""
     branch_header: str = ""
     omitted_paths: tuple[str, ...] = ()
 
@@ -236,7 +487,7 @@ class UntrackedSources(NamedTuple):
 class SourceVersion(NamedTuple):
     identity: str
     mode: str | None
-    content: str | None
+    content: Text | None
 
 
 class MixedPath(NamedTuple):
@@ -245,10 +496,10 @@ class MixedPath(NamedTuple):
     base: SourceVersion
     index: SourceVersion
     working_tree: SourceVersion
-    staged: str
-    unstaged: str
-    index_removed: tuple[tuple[int, str], ...]
-    working_tree_removed: tuple[tuple[int, str], ...]
+    staged: Text
+    unstaged: Text
+    index_removed: tuple[tuple[int, str], ...] | Frozen
+    working_tree_removed: tuple[tuple[int, str], ...] | Frozen
     topology: tuple[tuple[int, int, int], ...]
 
 
@@ -260,13 +511,16 @@ class SourceSpan(NamedTuple):
 
 
 class ReviewPass(NamedTuple):
-    prompt: str
+    prompt: Rendered
     chunk: ReviewChunk
     datasets: tuple[ReviewDataset, ...] = ()
     evidence_batch: int = 1
     assignment: str | None = None
     paths: frozenset[str] | None = None
     allocation: dict[str, Any] | None = None
+
+
+ReviewPlan = list[Rendered] | list[ReviewPass]
 
 
 class ReviewResult(NamedTuple):
@@ -282,7 +536,7 @@ class EvidenceFile(NamedTuple):
     raw_path: str
     label: str
     path: Path
-    content: str
+    content: Text
     topology: tuple[tuple[int, int, int], ...]
 
 
@@ -295,7 +549,7 @@ class SourceContext(NamedTuple):
 
 
 class EvidenceInputs(NamedTuple):
-    prompt: str
+    prompt: Text
     datasets: list[ReviewDataset]
     files: list[EvidenceFile | SourceContext]
 
@@ -2060,6 +2314,15 @@ def collect_streamed_process(
     return subprocess.CompletedProcess(args, returncode, stdout, stderr)
 
 
+def git_capture(repo: Path, *args: str, input_data: bytes | None = None) -> bytes | Frozen:
+    if capture_file.get() is None:
+        return git_bytes(repo, *args, input_data=input_data).stdout
+    with capture_spool(repo) as output:
+        git_bytes(repo, *args, input_data=input_data, output=output)
+        output.seek(0)
+        return store_bytes(iter(lambda: output.read(BLOCK_BYTES), b""))
+
+
 def git_result(
     repo: Path,
     *args: str,
@@ -2082,7 +2345,15 @@ def git_result(
         ) from exc
 
 
-def git(repo: Path, *args: str, check: bool = True) -> str:
+def git(repo: Path, *args: str, check: bool = True) -> Text:
+    if check and (("--patch" in args and args[0] in {"diff", "diff-tree"}) or args[0] == "log"):
+        try:
+            return validated_text(git_capture(repo, *args), binary_allowed=True)
+        except UnicodeDecodeError as exc:
+            raise SystemExit(
+                "refusing non-UTF-8 Git output because paths and diff content "
+                "cannot be validated without loss"
+            ) from exc
     return git_result(repo, *args, check=check).stdout
 
 
@@ -2338,6 +2609,7 @@ def git_bytes(
     env: dict[str, str] | None = None,
     timeout_seconds: float | None = None,
     input_data: bytes | None = None,
+    output: BinaryIO | None = None,
 ) -> subprocess.CompletedProcess[bytes]:
     line_ending_args = (
         git_line_ending_args(repo)
@@ -2357,14 +2629,14 @@ def git_bytes(
             *args,
         ],
         cwd=repo,
-        stdout=subprocess.PIPE,
+        stdout=output if output is not None else subprocess.PIPE,
         stderr=subprocess.PIPE,
         env=child_env,
         timeout=timeout_seconds,
         input=input_data,
     )
     if check and result.returncode != 0:
-        detail = (result.stderr or result.stdout).decode(
+        detail = (result.stderr or result.stdout or b"").decode(
             SUBPROCESS_TEXT_ENCODING,
             errors=SUBPROCESS_TEXT_ERRORS,
         )
@@ -2462,9 +2734,7 @@ def stream_display_escape(text: str) -> str:
     )
 
 
-def read_file_bytes(path: Path, limit: int | None = None) -> bytes:
-    # Review files are captured whole; only local auth validation supplies a
-    # limit. Prompt partitioning, not file reads, owns review capacity.
+def read_file_bytes(path: Path, limit: int | None = None, *, freeze: bool = True) -> bytes | Frozen:
     descriptor: int | None = None
     try:
         before = os.stat(path, follow_symlinks=False)
@@ -2483,20 +2753,24 @@ def read_file_bytes(path: Path, limit: int | None = None) -> bytes:
             or (before.st_dev, before.st_ino) != (opened.st_dev, opened.st_ino)
         ):
             raise OSError("file changed while opening")
-        chunks: list[bytes] = []
+
+        def blocks():
+            nonlocal size
+            while block := os.read(descriptor, BLOCK_BYTES):
+                size += len(block)
+                if limit is not None and size > limit:
+                    raise OSError(f"file exceeds {limit} bytes")
+                yield block
+
+        def identity(info):
+            return (info.st_dev, info.st_ino, info.st_mode, info.st_size, info.st_mtime_ns, info.st_ctime_ns)
+
         size = 0
-        while chunk := os.read(descriptor, 64 * 1024):
-            chunks.append(chunk)
-            size += len(chunk)
-            if limit is not None and size > limit:
-                raise OSError(f"file exceeds {limit} bytes")
-        after = os.fstat(descriptor)
-        if (
-            (opened.st_dev, opened.st_ino, opened.st_size, opened.st_mtime_ns)
-            != (after.st_dev, after.st_ino, after.st_size, after.st_mtime_ns)
-        ):
+        data = store_bytes(blocks()) if freeze and limit is None else b"".join(blocks())
+        if (size != opened.st_size or size != before.st_size
+                or identity(opened) != identity(os.fstat(descriptor))
+                or identity(before) != identity(os.stat(path, follow_symlinks=False))):
             raise OSError("file changed while reading")
-        data = b"".join(chunks)
     except OSError as exc:
         raise SystemExit(
             f"unreadable file: {display_escape(path, 500)}: "
@@ -2744,11 +3018,11 @@ def diff_section_paths(paths: list[str], raw_diff: str, label: str) -> list[str]
 
 
 def omit_tracked_sensitive_diff_units(
-    patch: str,
+    patch: Text,
     paths: list[str],
     blocked_paths: set[str],
     raw_diff: str = "",
-) -> str:
+) -> Text:
     if not blocked_paths:
         return patch
     units = review_bundle_units(patch)
@@ -2765,14 +3039,14 @@ def omit_tracked_sensitive_diff_units(
         if path_by_unit.get(index) not in blocked_paths
     ]
     retained.insert(0, REVIEW_SECURITY_OMISSION + "\n")
-    return "".join(retained)
+    return join_text("", retained)
 
 
 def validate_review_patch(
     paths: list[str],
-    patch: str,
+    patch: Text,
     raw_diff: str = "",
-) -> str:
+) -> Text:
     blocked_paths = tracked_sensitive_paths(paths, raw_diff)
     return omit_tracked_sensitive_diff_units(patch, paths, blocked_paths, raw_diff)
 
@@ -3046,14 +3320,14 @@ def capture_added_branch_images(
         for mode, oid in ((old_mode, old_oid), (new_mode, new_oid)):
             if mode not in {"100644", "100755"}:
                 continue
-            data = git_bytes(repo, "cat-file", "blob", oid).stdout
-            try:
-                data.decode("utf-8")
-                binary |= b"\0" in data
-            except UnicodeDecodeError:
-                binary = True
-            if oid == new_oid:
-                content = data
+            with temporary_capture():
+                data = git_capture(repo, "cat-file", "blob", oid)
+                try:
+                    validated_text(data)
+                except ValueError:
+                    binary = True
+                if oid == new_oid and binary and change == "A" and image_path:
+                    content = data.read(0, data.size) if isinstance(data, Frozen) else data
         if not binary:
             continue
         if change != "A" or new_mode not in {"100644", "100755"}:
@@ -3113,7 +3387,7 @@ def gitlink_records(raw_diff: str) -> list[tuple[str, str, str, str, str]]:
     return links
 
 
-def working_gitlink_diff(raw_diff: str, patch: str, paths: list[str]) -> str:
+def working_gitlink_diff(raw_diff: str, patch: Text, paths: list[str]) -> str:
     # Working-tree raw records use zero as the destination. Resolve only from
     # the patch in the same captured diff queue, never a later nested Git read.
     links = {record[0] for record in gitlink_records(raw_diff) if record[2] == "160000"}
@@ -3126,8 +3400,8 @@ def working_gitlink_diff(raw_diff: str, patch: str, paths: list[str]) -> str:
         if path not in links:
             continue
         fields = records[index].split()
-        pins = re.findall(r"^\+Subproject commit ([0-9a-f]{40}|[0-9a-f]{64})$",
-                          patches[path], re.MULTILINE)
+        pins = [match[1] for line in iter_lines(patches[path])
+                if (match := re.match(r"^\+Subproject commit ([0-9a-f]{40}|[0-9a-f]{64})$", line_prefix(line)))]
         if len(pins) != 1 or (fields[3].strip("0") and fields[3] != pins[0]):
             raise SystemExit("cannot bind working-tree gitlink to its captured commit")
         fields[3] = pins[0]
@@ -3200,7 +3474,7 @@ def file_bundle_snapshot(
     repo: Path,
     path: Path,
     rel: str,
-) -> tuple[str, str | None]:
+) -> tuple[Text, str | None]:
     normalized = rel.replace(os.sep, "/")
     path_risk = sensitive_repo_path_risk(normalized)
     if path_risk:
@@ -3219,13 +3493,12 @@ def file_bundle_snapshot(
         data = read_file_bytes(path)
     except SystemExit as exc:
         return "", str(exc)
-    if b"\0" in data:
-        return "", "binary file"
     try:
-        text = data.decode("utf-8")
+        return validated_text(data), None
     except UnicodeDecodeError:
         return "", "non-UTF-8 file"
-    return text, None
+    except ValueError:
+        return "", "binary file"
 
 
 def linked_worktree_boundary(
@@ -3256,7 +3529,7 @@ def linked_worktree_boundary(
     try:
         if backlink.is_symlink():
             return None
-        backlink_bytes = read_file_bytes(backlink)
+        backlink_bytes = read_file_bytes(backlink, freeze=False)
         target = backlink_bytes.decode("utf-8").rstrip("\r\n")
         if (git_dir / target).resolve() != git_file:
             return None
@@ -3316,10 +3589,10 @@ def untracked_sources(
 def collect_untracked_file_snapshots(
     repo: Path,
     claimed_paths: list[str] | tuple[str, ...] = (),
-) -> tuple[list[tuple[str, str]], int]:
+) -> tuple[list[tuple[str, Text]], int]:
     files = untracked_sources(repo, claimed_paths).files
     omitted = 0
-    included: list[tuple[str, str]] = []
+    included: list[tuple[str, Text]] = []
     for rel in files:
         content, risk = file_bundle_snapshot(
             repo,
@@ -3362,14 +3635,14 @@ def local_status(staged_raw: str, unstaged_raw: str, untracked: list[str], *, re
     return "\n".join(lines)
 
 
-def mixed_source_text(path: str, version: str, data: bytes) -> str:
+def mixed_source_text(path: str, version: str, data: bytes | Frozen) -> Text:
     label = f"mixed source {display_escape(path, 500)} ({version})"
-    if b"\0" in data:
-        raise SystemExit(f"{label}: binary file")
     try:
-        return data.decode("utf-8")
+        return validated_text(data)
     except UnicodeDecodeError:
         raise SystemExit(f"{label}: non-UTF-8 file") from None
+    except ValueError:
+        raise SystemExit(f"{label}: binary file") from None
 
 
 def git_source_version(repo: Path, path: str, ref: str | None) -> SourceVersion:
@@ -3396,7 +3669,7 @@ def read_git_source(repo: Path, path: str, version: str, source: SourceVersion) 
     if source.mode is None:
         return source
     oid = source.identity.split(":")[1]
-    content = mixed_source_text(path, version, git_bytes(repo, "cat-file", "blob", oid).stdout)
+    content = mixed_source_text(path, version, git_capture(repo, "cat-file", "blob", oid))
     return source._replace(content=content)
 
 
@@ -3427,7 +3700,7 @@ def working_blob_stat(source: Path) -> os.stat_result | None:
 
 
 def working_source_version(
-    repo: Path, path: str, untracked: dict[str, str] | None = None,
+    repo: Path, path: str, untracked: dict[str, Text] | None = None,
 ) -> SourceVersion:
     source = repo / path
     info = working_blob_stat(source)
@@ -3436,31 +3709,87 @@ def working_source_version(
     if not stat.S_ISREG(info.st_mode):
         raise SystemExit(f"nonregular mixed source: {display_escape(path, 500)}")
     if untracked is not None and path in untracked:
-        data = untracked[path].encode("utf-8")
+        content = untracked[path]
     else:
         data = read_file_bytes(source)
-    content = mixed_source_text(path, "working_tree", data)
+        content = mixed_source_text(path, "working_tree", data)
     mode = "100755" if info.st_mode & stat.S_IXUSR else "100644"
-    return SourceVersion(f"sha256:{hashlib.sha256(data).hexdigest()}:{mode}", mode, content)
+    return SourceVersion(f"sha256:{text_digest(content)}:{mode}", mode, content)
 
 
-def removed_source_lines(patch: str) -> tuple[tuple[int, str], ...]:
-    removed = []
+def without_lf(line: Text, skip: int = 0) -> Text:
+    if isinstance(line, str):
+        return line[skip:].removesuffix("\n")
+    end = line.size
+    if end and line.read(end - 1, 1) == b"\n":
+        end -= 1
+    return line.span(skip, end)
+
+
+def removed_source_lines(patch: Text):
     old_line = None
-    for line in literal_lf_lines(patch):
+    for record in iter_lines(patch):
+        line = line_prefix(record)
         match = re.match(r"^@@ -(\d+)(?:,\d+)? \+\d+(?:,\d+)? @@", line)
         if match:
             old_line = int(match[1])
         elif old_line is not None and line.startswith(("-", " ")):
             if line.startswith("-"):
-                removed.append((old_line, line[1:].removesuffix("\n")))
+                yield old_line, without_lf(record, 1)
             old_line += 1
-    return tuple(removed)
+
+
+def checked_removals(path: str, patch: Text, source: SourceVersion):
+    lines = enumerate(iter_lines(source.content or ""), 1)
+    for number, text in removed_source_lines(patch):
+        for index, line in lines:
+            if index == number and without_lf(line) == text:
+                break
+            if index < number:
+                continue
+            raise SystemExit(f"mixed deletion source does not match patch: {display_escape(path, 500)}")
+        else:
+            raise SystemExit(f"mixed deletion source does not match patch: {display_escape(path, 500)}")
+        yield number, text
+
+
+def capture_removals(path: str, patch: Text, source: SourceVersion):
+    removed = checked_removals(path, patch, source)
+    if capture_file.get() is None:
+        return tuple(removed)
+
+    def entries():
+        yield "["
+        for index, (number, line) in enumerate(removed):
+            if index:
+                yield ", "
+            yield f'[{number}, "'
+            yield from json_string_body(line, ascii_only=False)
+            yield '"]'
+        yield "]"
+
+    result = join_text("", entries())
+    return result if utf8_size(result) > 2 else ()
+
+
+def removed_json(removed) -> Text:
+    return removed if isinstance(removed, Frozen) else json.dumps(removed, ensure_ascii=False)
+
+
+def mixed_identity(identities: list[str | None], staged: Text, unstaged: Text) -> str:
+    digest = hashlib.sha256(json.dumps(identities)[:-1].encode())
+    for patch in (staged, unstaged):
+        digest.update(b', "')
+        for part in json_string_body(patch):
+            digest.update(part.encode())
+        digest.update(b'"')
+    digest.update(b"]")
+    return digest.hexdigest()
 
 
 def local_patch_ownership(
-    patch: str, paths: list[str], label: str = "mixed local", *, raw_diff: str = "",
-) -> list[tuple[str, str]]:
+    patch: Text, paths: list[str], label: str = "mixed local", *, raw_diff: str = "",
+) -> list[tuple[str, Text]]:
     # Git supplies the path order and type changes. Never infer identity from
     # source-controlled headings; bind every section before attaching ownership.
     units = review_bundle_units(patch)
@@ -3469,14 +3798,14 @@ def local_patch_ownership(
         raise SystemExit(f"cannot establish {label} patch ownership")
     owned = {}
     for path, unit in zip(section_paths, units):
-        owned[path] = owned.get(path, "") + unit
+        owned[path] = join_text("", (owned[path], unit)) if path in owned else unit
     return list(owned.items())
 
 
 def capture_mixed_paths(
     repo: Path, base_ref: str | None, paths: set[str],
-    staged: dict[str, str], unstaged: dict[str, str],
-    untracked: dict[str, str],
+    staged: dict[str, Text], unstaged: dict[str, Text],
+    untracked: dict[str, Text],
 ) -> tuple[MixedPath, ...]:
     records = []
     if base_ref is None:
@@ -3491,41 +3820,42 @@ def capture_mixed_paths(
         base = git_source_version(repo, path, base_ref) if base_ref else SourceVersion("absent", None, None)
         index = read_git_source(repo, path, "index", git_source_version(repo, path, None))
         working = working_source_version(repo, path, untracked)
-        index_removed = removed_source_lines(staged[path])
-        working_removed = removed_source_lines(unstaged[path])
-        if index_removed:
+        if next(removed_source_lines(staged[path]), None) is not None:
             base = read_git_source(repo, path, "base", base)
-        for source, removed in ((base, index_removed), (index, working_removed)):
-            lines = literal_lf_lines(source.content or "")
-            if any(line < 1 or line > len(lines) or lines[line - 1].removesuffix("\n") != text
-                   for line, text in removed):
-                raise SystemExit(f"mixed deletion source does not match patch: {display_escape(path, 500)}")
+        index_removed = capture_removals(path, staged[path], base)
+        working_removed = capture_removals(path, unstaged[path], index)
         if mixed_source_topology(repo, path) != topology:
             raise SystemExit("mixed source changed while being captured")
-        identity = hashlib.sha256(json.dumps(
-            [path, base_ref, base.identity, index.identity, working.identity, staged[path], unstaged[path]],
-            ensure_ascii=True,
-        ).encode()).hexdigest()
+        identity = mixed_identity([path, base_ref, base.identity, index.identity, working.identity],
+                                  staged[path], unstaged[path])
         records.append(MixedPath(path, identity, base, index, working, staged[path], unstaged[path],
                                  index_removed, working_removed, topology))
     return tuple(records)
 
 
 def verify_mixed_sources(repo: Path, records: tuple[MixedPath, ...]) -> None:
-    for record in records:
-        if (mixed_source_topology(repo, record.path) != record.topology
-                or git_source_version(repo, record.path, None).identity != record.index.identity
-                or working_source_version(repo, record.path) != record.working_tree):
-            raise SystemExit("mixed source changed; rerun autoreview against the updated inputs")
+    with temporary_capture():
+        for record in records:
+            if (mixed_source_topology(repo, record.path) != record.topology
+                    or git_source_version(repo, record.path, None).identity != record.index.identity
+                    or working_source_version(repo, record.path) != record.working_tree):
+                raise SystemExit("mixed source changed; rerun autoreview against the updated inputs")
 
 
-def local_diff_capture(repo: Path, *args: str) -> tuple[str, str, str, list[str]]:
+def local_diff_capture(repo: Path, *args: str) -> tuple[Text, str, str, list[str]]:
     # One Git diff queue binds binary classification, modes, paths and patch.
     # Separate calls can observe a transient deletion and exempt changed bytes.
     combined = git(repo, "diff", *SAFE_DIFF_FLAGS, "--raw", "--numstat", "--patch", "-z", *args)
     if not combined:
         return "", "", "", []
-    header, separator, patch = combined.partition("\0\0")
+    if isinstance(combined, Frozen):
+        end = combined.find(b"\0\0")
+        separator = end >= 0
+        if separator:
+            header = materialize(combined.span(0, end))
+            patch = combined.span(end + 2, combined.size)
+    else:
+        header, separator, patch = combined.partition("\0\0")
     if not separator:
         raise SystemExit("invalid combined local Git diff")
     records = header.split("\0")
@@ -3543,6 +3873,16 @@ def local_diff_capture(repo: Path, *args: str) -> tuple[str, str, str, list[str]
     return patch, "\0".join(records[:index]) + "\0", "\0".join(records[index:]) + "\0", paths
 
 
+def untracked_records(rel: str, content: Text):
+    yield f"# Untracked File\npath: {json.dumps(rel)}\n"
+    for number, line in enumerate(iter_lines(content) if content else [""], 1):
+        if number > 1:
+            yield "\n"
+        yield f'source-line {number}: "'
+        yield from json_string_body(line)
+        yield '"'
+
+
 def local_bundle(repo: Path, base_ref: str | None = None) -> CapturedBundle:
     if base_ref is not None:
         base_ref = validate_git_ref(repo, base_ref, "base", pin=True)
@@ -3553,7 +3893,7 @@ def local_bundle(repo: Path, base_ref: str | None = None) -> CapturedBundle:
     require_no_binary_diff("local unstaged diff", unstaged_numstat, unstaged_raw)
     unstaged_link_paths = {record[0] for record in gitlink_records(unstaged_raw) if record[2] == "160000"}
     if unstaged_link_paths and any(
-        re.search(r"^\+Subproject commit [0-9a-f]+-dirty$", patch, re.MULTILINE)
+        any(re.match(r"^\+Subproject commit [0-9a-f]+-dirty$", line_prefix(line)) for line in iter_lines(patch))
         for path, patch in local_patch_ownership(unstaged_patch, unstaged_paths, raw_diff=unstaged_raw)
         if path in unstaged_link_paths
     ):
@@ -3573,8 +3913,8 @@ def local_bundle(repo: Path, base_ref: str | None = None) -> CapturedBundle:
         tracked_sensitive_paths(staged_paths, staged_raw) | tracked_sensitive_paths(unstaged_paths, unstaged_raw)
     )
     empty_scope = (
-        not staged_patch.strip()
-        and not unstaged_patch.strip()
+        not staged_patch
+        and not unstaged_patch
         and not untracked
         and not omitted_tracked
         and not omitted_untracked
@@ -3638,15 +3978,7 @@ def local_bundle(repo: Path, base_ref: str | None = None) -> CapturedBundle:
     if untracked:
         parts.append("# Untracked Files")
         for rel, content in untracked_snapshots:
-            records = literal_lf_lines(content) or [""]
-            parts.append(
-                "# Untracked File\n"
-                f"path: {json.dumps(rel)}\n"
-                + "\n".join(
-                    f"source-line {line_number}: {json.dumps(record)}"
-                    for line_number, record in enumerate(records, start=1)
-                )
-            )
+            parts.append(join_text("", untracked_records(rel, content)))
             if rel in mixed_paths:
                 owned_parts[len(parts) - 1] = ([(rel, parts[-1])], "working_tree")
     parts.extend(part for part in (staged_links, unstaged_links) if part)
@@ -3665,7 +3997,7 @@ def local_bundle(repo: Path, base_ref: str | None = None) -> CapturedBundle:
             blocked = staged_blocked_paths if target == "index" else unstaged_blocked_paths
             retained = [(path, unit) for path, unit in units if path not in blocked]
             prefix = REVIEW_SECURITY_OMISSION + "\n" if len(retained) != len(units) else ""
-            if prefix + "".join(unit for _, unit in retained) != part:
+            if join_text("", [prefix, *(unit for _, unit in retained)]) != part:
                 raise SystemExit("cannot establish mixed local bundle coverage")
             unit_offset = offset + utf8_size(prefix)
             for path, unit in retained:
@@ -3680,7 +4012,7 @@ def local_bundle(repo: Path, base_ref: str | None = None) -> CapturedBundle:
         dict(untracked_snapshots),
     ) if mixed_paths else ()
     paths = (set(staged_paths) - staged_blocked_paths) | (set(unstaged_paths) - unstaged_blocked_paths)
-    return CapturedBundle("\n\n".join(parts), paths | set(untracked), mixed, tuple(spans))
+    return CapturedBundle(join_text("\n\n", parts), paths | set(untracked), mixed, tuple(spans))
 
 
 def source_file_fingerprint(
@@ -3873,12 +4205,12 @@ def branch_bundle(repo: Path, base_ref: str) -> CapturedBundle:
     )
     original_patch = branch_patch
     if compressed:
-        branch_patch = "".join(
+        branch_patch = join_text("", (
             compressed.get(path, patch)
             for path, patch in local_patch_ownership(
                 branch_patch, branch_paths, "compressed text", raw_diff=branch_raw,
             )
-        )
+        ))
     branch_patch = omit_tracked_sensitive_diff_units(
         branch_patch, branch_paths, omitted_paths, branch_raw,
     )
@@ -3900,7 +4232,7 @@ def branch_bundle(repo: Path, base_ref: str) -> CapturedBundle:
             ),
         ]
     ) + "\n\n"
-    text = header + branch_patch + ("\n\n" + links if links else "")
+    text = join_text("", (header, branch_patch, "\n\n" + links if links else ""))
     return CapturedBundle(
         text, set(branch_paths) - omitted_paths, commit=head_ref, images=images,
         base=merge_base, branch_paths=tuple(branch_paths), branch_raw=branch_raw,
@@ -3913,7 +4245,13 @@ def commit_diff_refs(repo: Path, commit_ref: str) -> tuple[str, ...]:
     # Git's LF-only parent records directly follow the tree. Text-mode CR
     # normalization or splitlines() can promote identity bytes into ancestry;
     # revision walks can hide real parents at shallow boundaries.
-    headers = git_bytes(repo, "cat-file", "-p", commit_ref).stdout.partition(b"\n\n")[0]
+    with temporary_capture():
+        raw = git_capture(repo, "cat-file", "-p", commit_ref)
+        if isinstance(raw, Frozen):
+            end = raw.find(b"\n\n")
+            headers = raw.read(0, raw.size if end < 0 else end)
+        else:
+            headers = raw.partition(b"\n\n")[0]
     parents: list[str] = []
     for line in headers.split(b"\n")[1:]:
         if not line.startswith(b"parent "):
@@ -3953,10 +4291,10 @@ def commit_bundle(repo: Path, commit_ref: str) -> CapturedBundle:
     commit_summary = REVIEW_SECURITY_OMISSION
     if not blocked_paths:
         commit_summary = git(repo, "log", "-1", "--no-patch", "--format=fuller", refs[-1])
-        commit_summary += git(repo, "diff-tree", *COMMIT_DIFF_FLAGS, "--stat", *refs)
+        commit_summary = join_text("", (commit_summary, git(repo, "diff-tree", *COMMIT_DIFF_FLAGS, "--stat", *refs)))
     parent_header = f"parent: {refs[0]}" if len(refs) == 2 else "parent: none (verified raw root)"
-    text = "\n\n".join(
-        [
+    text = join_text(
+        "\n\n", [
             "# Commit Diff",
             f"commit: {refs[-1]}",
             parent_header,
@@ -3989,7 +4327,7 @@ def relative_evidence_path(repo: Path, raw_path: str, label: str) -> Path:
     return original
 
 
-def validate_evidence_file(repo: Path, raw_path: str, label: str) -> tuple[Path, str]:
+def validate_evidence_file(repo: Path, raw_path: str, label: str) -> tuple[Path, Text]:
     original = relative_evidence_path(repo, raw_path, label)
     raw_rel = original.as_posix()
     if path_has_sensitive_part(raw_rel):
@@ -4052,10 +4390,10 @@ def capture_evidence_inputs(args: argparse.Namespace, repo: Path) -> EvidenceInp
             files.append(record)
             rel = str(record.path.relative_to(repo.resolve()))
             if label == "--prompt-file":
-                chunks.append(f"# Prompt file: {rel}\n{record.content}")
+                chunks.append(join_text("", (f"# Prompt file: {rel}\n", record.content)))
             else:
                 datasets.append(ReviewDataset(rel, record.content))
-    return EvidenceInputs("\n\n".join(chunks), datasets, files)
+    return EvidenceInputs(join_text("\n\n", chunks), datasets, files)
 
 
 def source_context_path(repo: Path, raw_path: str) -> tuple[Path, tuple[str, str] | None]:
@@ -4124,15 +4462,20 @@ def source_context_versions(repo: Path, commit: str, paths: list[str]) -> dict[s
     return versions
 
 
-def read_source_context_blobs(repo: Path, oids: list[str]) -> dict[str, bytes]:
+def read_source_context_blobs(repo: Path, oids: list[str]) -> dict[str, bytes | Frozen]:
     if not oids:
         return {}
-    raw = git_bytes(repo, "cat-file", "--batch", input_data=("\n".join(oids) + "\n").encode()).stdout
+    raw = git_capture(repo, "cat-file", "--batch", input_data=("\n".join(oids) + "\n").encode())
+    length = raw.size if isinstance(raw, Frozen) else len(raw)
+
+    def read(start, end):
+        return raw.read(start, end - start) if isinstance(raw, Frozen) else raw[start:end]
+
     blobs = {}
     position = 0
     for oid in oids:
         end = raw.find(b"\n", position)
-        fields = raw[position:end].split(b" ") if end >= 0 else []
+        fields = read(position, end).split(b" ") if end >= 0 else []
         if (len(fields) != 3 or fields[0] != oid.encode() or fields[1] != b"blob"
                 or not re.fullmatch(rb"0|[1-9][0-9]*", fields[2])):
             raise SystemExit("invalid source context blob response")
@@ -4141,11 +4484,11 @@ def read_source_context_blobs(repo: Path, oids: list[str]) -> dict[str, bytes]:
         except ValueError:
             raise SystemExit("invalid source context blob length") from None
         position = end + 1
-        if size >= len(raw) - position or raw[position + size:position + size + 1] != b"\n":
+        if size >= length - position or read(position + size, position + size + 1) != b"\n":
             raise SystemExit("truncated source context blob response")
-        blobs[oid] = raw[position:position + size]
+        blobs[oid] = raw.span(position, position + size) if isinstance(raw, Frozen) else raw[position:position + size]
         position += size + 1
-    if position != len(raw):
+    if position != length:
         raise SystemExit("unexpected trailing source context blob response")
     return blobs
 
@@ -4191,11 +4534,13 @@ def capture_source_contexts(repo: Path, requests: Sequence[tuple[str, str]]) -> 
         oid = source.identity.split(":")[1]
         data = blobs[oid]
         digest = hashlib.new("sha1" if len(oid) == 40 else "sha256")
-        digest.update(f"blob {len(data)}\0".encode("ascii"))
-        digest.update(data)
+        size = data.size if isinstance(data, Frozen) else len(data)
+        digest.update(f"blob {size}\0".encode("ascii"))
+        for block in byte_blocks(data):
+            digest.update(block)
         if digest.hexdigest() != oid:
             raise SystemExit("--source-context bytes do not match the committed blob")
-        if pin is not None and hashlib.sha256(data).hexdigest() != pin[1]:
+        if pin is not None and text_digest(data) != pin[1]:
             raise SystemExit("reviewed source context digest mismatch")
         source = source._replace(content=mixed_source_text(rel, "source context", data))
         if (evidence_topology(repo, rel) != topology
@@ -4245,41 +4590,42 @@ def capture_source_context_inputs(
             chunks.append(render_datasets([dataset]))
         else:
             datasets.append(dataset)
-    return EvidenceInputs("\n\n".join(chunks), datasets, files)
+    return EvidenceInputs(join_text("\n\n", chunks), datasets, files)
 
 
 def verify_evidence(repo: Path, files: list[EvidenceFile | SourceContext]) -> None:
-    for record in files:
-        if isinstance(record, SourceContext):
-            continue
+    with temporary_capture():
+        for record in files:
+            if isinstance(record, SourceContext):
+                continue
+            try:
+                current = capture_evidence_file(repo, record.raw_path, record.label)
+            except SystemExit as exc:
+                raise SystemExit("evidence changed or became unsafe; rerun autoreview") from exc
+            if current != record:
+                raise SystemExit("evidence changed; rerun autoreview against the updated inputs")
         try:
-            current = capture_evidence_file(repo, record.raw_path, record.label)
+            expected = [record for record in files if isinstance(record, SourceContext)]
+            sources = capture_source_contexts(repo, [
+                (record.raw_path, record.commit) for record in files if isinstance(record, SourceContext)
+            ])
         except SystemExit as exc:
             raise SystemExit("evidence changed or became unsafe; rerun autoreview") from exc
-        if current != record:
-            raise SystemExit("evidence changed; rerun autoreview against the updated inputs")
-    try:
-        expected = [record for record in files if isinstance(record, SourceContext)]
-        sources = capture_source_contexts(repo, [
-            (record.raw_path, record.commit) for record in files if isinstance(record, SourceContext)
-        ])
-    except SystemExit as exc:
-        raise SystemExit("evidence changed or became unsafe; rerun autoreview") from exc
-    for record, current in zip(expected, sources, strict=True):
-        if current != record:
-            raise SystemExit("evidence changed; rerun autoreview against the updated inputs")
+        for record, current in zip(expected, sources, strict=True):
+            if current != record:
+                raise SystemExit("evidence changed; rerun autoreview against the updated inputs")
 
 
-def choose_prompt_rendering(legacy: str, compact: str) -> str:
+def choose_prompt_rendering(legacy: Rendered, compact: Rendered) -> Rendered:
     # Native handoff JSON-encodes the prompt. Framing must not grow either
     # the prompt budget or the independently bounded transport request.
     if (utf8_size(compact) <= utf8_size(legacy)
-            and len(json.dumps(compact)) <= len(json.dumps(legacy))):
+            and sum(map(len, json_string_body(compact))) <= sum(map(len, json_string_body(legacy)))):
         return compact
     return legacy
 
 
-def render_datasets(datasets: list[ReviewDataset]) -> str:
+def render_datasets(datasets: list[ReviewDataset]) -> Rendered:
     parts = []
     for dataset in datasets:
         if dataset.provenance:
@@ -4288,8 +4634,8 @@ def render_datasets(datasets: list[ReviewDataset]) -> str:
                       f"[Committed source: commit={commit} blob={oid} mode={mode}; context only]\n")
         else:
             header = f"# Dataset: {dataset.path}\n"
-        parts.append(header + f"[Dataset byte offset: {dataset.byte_offset}]\n{dataset.content}")
-    rendered = "\n\n".join(parts)
+        parts.append(compose("", (header, f"[Dataset byte offset: {dataset.byte_offset}]\n", dataset.content)))
+    rendered = compose("\n\n", parts)
     if len(datasets) > 1 and all(dataset.provenance for dataset in datasets):
         first = datasets[0]
         commit, _, mode = first.provenance
@@ -4303,12 +4649,12 @@ def render_datasets(datasets: list[ReviewDataset]) -> str:
                 "Each header is [path,blob,UTF-8 bytes]; the dataset body follows unchanged.\n\n"
             )
             entries = [
-                "# Source context: " + json.dumps(
+                compose("", ("# Source context: " + json.dumps(
                     [dataset.path, dataset.provenance[1], utf8_size(dataset.content)],
                     ensure_ascii=True, separators=(",", ":"),
-                ) + "\n" + dataset.content for dataset in datasets
+                ) + "\n", dataset.content)) for dataset in datasets
             ]
-            compact = prefix + "\n\n".join(entries)
+            compact = compose("", (prefix, compose("\n\n", entries)))
             # Singleton sizing in the partitioner remains a conservative bound.
             return choose_prompt_rendering(rendered, compact)
     return rendered
@@ -4330,20 +4676,8 @@ def split_review_datasets(
         content_limit = limit - overhead
         if content_limit < 4:
             raise SystemExit("dataset path leaves too little room for evidence content")
-        fragments: list[str] = []
-        lines: list[str] = []
-        size = 0
-        for line in literal_lf_lines(dataset.content):
-            if size + utf8_size(line) > content_limit and lines:
-                fragments.append("".join(lines))
-                lines, size = [], 0
-            pieces = split_utf8_fragment(line, content_limit)
-            fragments.extend(pieces[:-1])
-            lines.append(pieces[-1])
-            size += utf8_size(pieces[-1])
-        fragments.append("".join(lines))
         offset = 0
-        for fragment in fragments:
+        for fragment in dataset_fragments(dataset.content, content_limit):
             part = dataset._replace(content=fragment, byte_offset=offset)
             part_bytes = utf8_size(render_datasets([part]))
             if pending and pending_bytes + 2 + part_bytes > limit:
@@ -4356,36 +4690,45 @@ def split_review_datasets(
     return [*batches, pending] if pending else [[]]
 
 
-def utf8_size(text: str) -> int:
-    return len(text.encode("utf-8"))
+def utf8_size(text: Rendered) -> int:
+    return len(text.encode("utf-8")) if isinstance(text, str) else text.size
 
 
-def split_utf8_fragment(
-    text: str,
-    limit: int,
-    first_limit: int | None = None,
-) -> list[str]:
-    current_limit = first_limit or limit
-    if min(limit, current_limit) < 4:
+def fragment_sizes(line: Text, limit: int, first: int):
+    if min(first, limit) < 4:
         raise SystemExit("review chunk byte limit is too small")
-    fragments: list[str] = []
-    current: list[str] = []
-    current_bytes = 0
-    for character in text:
-        character_bytes = utf8_size(character)
-        if current and current_bytes + character_bytes > current_limit:
-            fragments.append("".join(current))
-            current = []
-            current_bytes = 0
-            current_limit = limit
-        current.append(character)
-        current_bytes += character_bytes
-    if current:
-        fragments.append("".join(current))
-    return fragments
+    data = line.encode() if isinstance(line, str) else line
+    size = utf8_size(line)
+    start = 0
+    while start + first < size:
+        end = start + first
+        while (data[end] if isinstance(data, bytes) else data.read(end, 1)[0]) & 0xC0 == 0x80:
+            end -= 1
+        yield end - start
+        start, first = end, limit
+    yield size - start
 
 
-def review_bundle_units(bundle: str) -> list[str]:
+def dataset_fragments(content: Text, limit: int):
+    start = size = 0
+    for line in iter_lines(content):
+        length = utf8_size(line)
+        if size and size + length > limit:
+            yield byte_slice(content, start, start + size)
+            start += size
+            size = 0
+        if length <= limit:
+            size += length
+        else:
+            for length in fragment_sizes(line, limit, limit):
+                if size:
+                    yield byte_slice(content, start, start + size)
+                    start += size
+                size = length
+    yield byte_slice(content, start, start + size)
+
+
+def review_bundle_units(bundle: Text) -> list[Text]:
     section_boundaries = {
         "# Git Status\n",
         "# Staged Diff\n",
@@ -4395,25 +4738,23 @@ def review_bundle_units(bundle: str) -> list[str]:
         "# Branch Diff\n",
         "# Commit Diff\n",
     }
-    units: list[str] = []
-    current: list[str] = []
-    for line in literal_lf_lines(bundle):
-        boundary = line.startswith("diff --git ") or line in section_boundaries
-        if boundary and current:
-            units.append("".join(current))
-            current = []
-        current.append(line)
-    if current:
-        units.append("".join(current))
+    units = []
+    start = position = 0
+    for line in iter_lines(bundle):
+        boundary = line.startswith("diff --git ") or (
+            utf8_size(line) <= 32 and materialize(line) in section_boundaries
+        )
+        if boundary and position > start:
+            units.append(byte_slice(bundle, start, position))
+            start = position
+        position += utf8_size(line)
+    if position > start:
+        units.append(byte_slice(bundle, start, position))
     return units
 
 
 def literal_lf_lines(text: str) -> list[str]:
-    parts = text.split("\n")
-    lines = [part + "\n" for part in parts[:-1]]
-    if parts[-1]:
-        lines.append(parts[-1])
-    return lines
+    return list(iter_lines(text))
 
 
 def update_review_chunk_context(
@@ -4528,132 +4869,80 @@ def review_chunk_context(
 
 
 def split_oversized_review_unit(
-    unit: str,
+    unit: Text,
     limit: int,
     first_limit: int | None = None,
 ) -> list[ReviewChunk]:
     chunks: list[ReviewChunk] = []
-    current: list[str] = []
-    current_bytes = 0
+    start = size = 0
     current_context = ""
     context: list[str] = []
-    next_new_line: int | None = None
-    next_old_line: int | None = None
+    next_new_line = next_old_line = None
     in_hunk = False
 
-    def current_limit() -> int:
-        return first_limit if not chunks and first_limit is not None else limit
+    def flush():
+        nonlocal start, size
+        if size:
+            chunks.append(ReviewChunk(byte_slice(unit, start, start + size), current_context))
+            start += size
+            size = 0
 
-    def flush() -> None:
-        nonlocal current, current_bytes, current_context
-        if current:
-            chunks.append(ReviewChunk("".join(current), current_context))
-            current = []
-            current_bytes = 0
-            current_context = ""
-
-    for line in literal_lf_lines(unit):
-        line_bytes = utf8_size(line)
-        diff_line_marker = line[0] if in_hunk and line.startswith(("+", "-", " ")) else None
-        untracked_source_line = None
-        if context and context[0] == "# Untracked File\n":
-            match = re.match(r"^source-line (\d+): ", line)
-            if match:
-                untracked_source_line = int(match.group(1))
-        chunk_limit = current_limit()
-        if current and current_bytes + line_bytes > chunk_limit:
-            if line_bytes <= limit:
-                flush()
-                chunk_limit = current_limit()
-            else:
-                remaining_line_bytes = chunk_limit - current_bytes
-                if remaining_line_bytes < 4:
-                    flush()
-                    chunk_limit = current_limit()
-                else:
-                    fragments = split_utf8_fragment(
-                        line,
-                        limit,
-                        first_limit=remaining_line_bytes,
-                    )
-                    current.append(fragments[0])
-                    flush()
-                    continued_context = review_chunk_context(
-                        context,
-                        untracked_source_line or next_new_line,
-                        next_old_line,
-                        continued_line=True,
-                        diff_line_marker=diff_line_marker,
-                    )
-                    chunks.extend(
-                        ReviewChunk(fragment, continued_context)
-                        for fragment in fragments[1:-1]
-                    )
-                    if len(fragments) > 1:
-                        current = [fragments[-1]]
-                        current_bytes = utf8_size(fragments[-1])
-                        current_context = continued_context
-                    next_new_line, next_old_line, in_hunk = update_review_chunk_context(
-                        context,
-                        line,
-                        next_new_line,
-                        next_old_line,
-                        in_hunk,
-                    )
-                    continue
-        if line_bytes > chunk_limit:
+    for record in iter_lines(unit):
+        line = line_prefix(record)
+        length = utf8_size(record)
+        remaining = (limit if chunks or first_limit is None else first_limit) - size
+        if size and length > remaining and (length <= limit or remaining < 4):
             flush()
-            fragments = split_utf8_fragment(
-                line,
-                limit,
-                first_limit=chunk_limit,
-            )
-            for index, fragment in enumerate(fragments[:-1]):
-                chunks.append(
-                    ReviewChunk(
-                        fragment,
-                        review_chunk_context(
-                            context,
-                            untracked_source_line or next_new_line,
-                            next_old_line,
-                            continued_line=index > 0,
-                            diff_line_marker=diff_line_marker,
-                        ),
+            remaining = limit
+        if length > remaining:
+            marker = line[0] if in_hunk and line.startswith(("+", "-", " ")) else None
+            untracked = None
+            if context and context[0] == "# Untracked File\n":
+                match = re.match(r"^source-line (\d+): ", line)
+                if match:
+                    untracked = int(match[1])
+            for index, length in enumerate(fragment_sizes(record, limit, remaining)):
+                if index:
+                    flush()
+                if not size:
+                    current_context = review_chunk_context(
+                        context, untracked or next_new_line, next_old_line,
+                        continued_line=index > 0, diff_line_marker=marker,
                     )
-                )
-            current = [fragments[-1]]
-            current_bytes = utf8_size(fragments[-1])
-            current_context = review_chunk_context(
-                context,
-                untracked_source_line or next_new_line,
-                next_old_line,
-                continued_line=len(fragments) > 1,
-                diff_line_marker=diff_line_marker,
-            )
-            next_new_line, next_old_line, in_hunk = update_review_chunk_context(
-                context,
-                line,
-                next_new_line,
-                next_old_line,
-                in_hunk,
-            )
-            continue
-        if not current:
-            current_context = review_chunk_context(context, next_new_line, next_old_line)
-        current.append(line)
-        current_bytes += line_bytes
+                size += length
+        else:
+            if not size:
+                current_context = review_chunk_context(context, next_new_line, next_old_line)
+            size += length
         next_new_line, next_old_line, in_hunk = update_review_chunk_context(
-            context,
-            line,
-            next_new_line,
-            next_old_line,
-            in_hunk,
+            context, line, next_new_line, next_old_line, in_hunk,
         )
     flush()
     return chunks
 
 
-def split_review_bundle(bundle: str, limit: int) -> list[ReviewChunk]:
+def adjacent(left: Text, right: Text) -> Text:
+    if isinstance(left, str) and isinstance(right, str):
+        return left + right
+    if (isinstance(left, Frozen) and isinstance(right, Frozen) and left.file is right.file
+            and left.start + left.size == right.start):
+        return Frozen(left.file, left.start, left.size + right.size)
+    raise SystemExit("internal error: noncontiguous review input")
+
+
+def covers_bundle(chunks: list[ReviewChunk], bundle: Text) -> bool:
+    if isinstance(bundle, str):
+        return "".join(chunk.content for chunk in chunks) == bundle
+    start = bundle.start
+    for chunk in chunks:
+        content = chunk.content
+        if not isinstance(content, Frozen) or content.file is not bundle.file or content.start != start:
+            return False
+        start += content.size
+    return start == bundle.start + bundle.size
+
+
+def split_review_bundle(bundle: Text, limit: int) -> list[ReviewChunk]:
     if utf8_size(bundle) <= limit:
         return [ReviewChunk(bundle)]
     chunks: list[ReviewChunk] = []
@@ -4670,10 +4959,10 @@ def split_review_bundle(bundle: str, limit: int) -> list[ReviewChunk]:
         pending_bytes = utf8_size(pending.content) if pending else 0
         remaining = limit - pending_bytes
         if pending and unit_bytes <= remaining:
-            pending = ReviewChunk(pending.content + unit, pending.context)
+            pending = ReviewChunk(adjacent(pending.content, unit), pending.context)
             continue
         if pending and remaining >= 256:
-            first_line = literal_lf_lines(unit)[0]
+            first_line = next(iter_lines(unit))
             if utf8_size(first_line) > remaining and utf8_size(first_line) <= limit:
                 flush_pending()
                 pieces = split_oversized_review_unit(unit, limit)
@@ -4686,7 +4975,7 @@ def split_review_bundle(bundle: str, limit: int) -> list[ReviewChunk]:
                 first_limit=remaining,
             )
             first, *rest = pieces
-            pending = ReviewChunk(pending.content + first.content, pending.context)
+            pending = ReviewChunk(adjacent(pending.content, first.content), pending.context)
             flush_pending()
             if rest:
                 chunks.extend(rest[:-1])
@@ -4700,7 +4989,7 @@ def split_review_bundle(bundle: str, limit: int) -> list[ReviewChunk]:
         chunks.extend(pieces[:-1])
         pending = pieces[-1]
     flush_pending()
-    if "".join(chunk.content for chunk in chunks) != bundle:
+    if not covers_bundle(chunks, bundle):
         raise SystemExit("internal error: review bundle chunking omitted or reordered input")
     return chunks
 
@@ -4710,10 +4999,10 @@ def render_review_prompt(
     target: str,
     target_ref: str | None,
     chunk: ReviewChunk,
-    extra_prompt: str,
-    datasets: str,
+    extra_prompt: Rendered,
+    datasets: Rendered,
     chunk_position: tuple[int, int] | None = None,
-) -> str:
+) -> Rendered:
     target_line = f"{target} {target_ref}" if target_ref else target
     chunk_policy = ""
     if chunk_position:
@@ -4783,17 +5072,25 @@ def render_review_prompt(
 
         """
     ).strip()
-    return (
-        instructions + "\n\n" + extra_prompt + "\n\n" + datasets
-        + render_mixed_context(chunk)
-        + "\n\n# Change Bundle\n" + chunk.content
-    )
+    return compose("", (
+        join_text("", [instructions]), "\n\n", extra_prompt, "\n\n", datasets,
+        render_mixed_context(chunk), "\n\n# Change Bundle\n", chunk.content,
+    ))
 
 
-def render_mixed_context(chunk: ReviewChunk) -> str:
+def line_count(text: Text) -> int:
+    count = 0
+    last = b""
+    for block in byte_blocks(text):
+        count += block.count(b"\n")
+        last = block[-1:]
+    return count + int(bool(last) and last != b"\n")
+
+
+def render_mixed_context(chunk: ReviewChunk) -> Rendered:
     if not chunk.sources:
         return ""
-    parts = [textwrap.dedent("""
+    parts: list[Rendered] = [textwrap.dedent("""
         # Authoritative Mixed Sources
         These owner records, not datasets or diff additions, establish source identity.
         Review both base->index and index->working_tree. An index defect remains
@@ -4825,16 +5122,17 @@ def render_mixed_context(chunk: ReviewChunk) -> str:
             ("working_tree", record.working_tree, record.index, record.working_tree_removed),
         ):
             content = source.content or ""
-            parts.append("Source snapshot: " + json.dumps({
+            parts.extend(("Source snapshot: " + json.dumps({
                 "path": record.path, "target": target, "side": "present",
                 "source_id": source.identity, "content_bytes": utf8_size(content),
-                "line_count": len(literal_lf_lines(content)),
-            }) + "\n" + content + "\nEnd source snapshot: " + source.identity)
-            parts.append("Removed source: " + json.dumps({
+                "line_count": line_count(content),
+            }), content, "End source snapshot: " + source.identity))
+            prefix = json.dumps({
                 "path": record.path, "target": target, "side": "removed",
-                "source_id": previous.identity, "lines": removed,
-            }, ensure_ascii=False))
-    return "\n\n" + "\n".join(parts)
+                "source_id": previous.identity,
+            }, ensure_ascii=False)[:-1]
+            parts.append(compose("", ("Removed source: ", prefix, ', "lines": ', removed_json(removed), "}")))
+    return compose("\n", ["", "", *parts])
 
 
 def mixed_bundle_chunk(captured: CapturedBundle) -> ReviewChunk:
@@ -4847,7 +5145,7 @@ def mixed_capacity_error(record: MixedPath, required: int, limit: int) -> MixedC
                       for name, source in (("index", record.index), ("working_tree", record.working_tree)))
     return MixedContextCapacityError(
         f"mixed source {display_escape(record.path, 500)} ({sizes}; "
-        f"base removed={utf8_size(json.dumps(record.index_removed, ensure_ascii=False))} bytes): "
+        f"base removed={utf8_size(removed_json(record.index_removed))} bytes): "
         f"mandatory context/instructions/continuation and change capacity require {required} bytes; "
         f"prompt limit {limit}; cannot split authoritative context"
     )
@@ -4855,7 +5153,7 @@ def mixed_capacity_error(record: MixedPath, required: int, limit: int) -> MixedC
 
 def build_mixed_change_passes(
     branch: str, target: str, target_ref: str | None, captured: CapturedBundle,
-    extra_prompt: str, datasets: list[ReviewDataset], max_prompt_bytes: int,
+    extra_prompt: Rendered, datasets: list[ReviewDataset], max_prompt_bytes: int,
     max_passes: int | None = None,
     *, min_change_bytes: int = 4,
 ) -> list[ReviewPass]:
@@ -4865,7 +5163,7 @@ def build_mixed_change_passes(
     if utf8_size(prompt) <= max_prompt_bytes:
         return [ReviewPass(prompt, full, tuple(datasets))]
     records = {record.path: record for record in captured.mixed}
-    data = captured.text.encode("utf-8")
+    size = utf8_size(captured.text)
     ranges = []
     offset = 0
     for span in captured.spans:
@@ -4873,8 +5171,8 @@ def build_mixed_change_passes(
             ranges.append((offset, span.start, (), ()))
         ranges.append((span.start, span.end, (records[span.path],), ((span.path, span.target),)))
         offset = span.end
-    if offset < len(data):
-        ranges.append((offset, len(data), (), ()))
+    if offset < size:
+        ranges.append((offset, size, (), ()))
     chunks = []
     for start, end, sources, transitions in ranges:
         template = ReviewChunk("", "", start, sources, transitions)
@@ -4885,7 +5183,7 @@ def build_mixed_change_passes(
         # A complete small span needs no repeated context; keep its evidence.
         minimum = min(min_change_bytes, max(4, end - start))
         while limit >= minimum:
-            pieces = split_review_bundle(data[start:end].decode("utf-8"), limit)
+            pieces = split_review_bundle(byte_slice(captured.text, start, end), limit)
             if max_passes is not None and len(chunks) + len(pieces) > max_passes:
                 raise MixedContextCapacityError("candidate exceeds retained plan's pass count")
             owned = []
@@ -4908,7 +5206,7 @@ def build_mixed_change_passes(
                 f"review instructions/evidence/continuation and change capacity require {required} bytes; "
                 f"prompt limit {max_prompt_bytes}"
             )
-    if "".join(chunk.content for chunk in chunks) != captured.text:
+    if not covers_bundle(chunks, captured.text):
         raise SystemExit("internal error: mixed bundle coverage changed")
     return [ReviewPass(render_review_prompt(
         branch, target, target_ref, chunk, extra_prompt, rendered, (index, len(chunks)),
@@ -4917,7 +5215,7 @@ def build_mixed_change_passes(
 
 def build_mixed_review_passes(
     repo: Path, target: str, target_ref: str | None, captured: CapturedBundle,
-    extra_prompt: str, datasets: list[ReviewDataset], max_prompt_bytes: int,
+    extra_prompt: Rendered, datasets: list[ReviewDataset], max_prompt_bytes: int,
     max_review_passes: int | None = None,
 ) -> list[ReviewPass]:
     branch = current_branch(repo)
@@ -4943,11 +5241,11 @@ def build_mixed_review_passes(
         for index, batch in enumerate(batches, 1):
             instructions = extra_prompt
             if len(batches) > 1:
-                instructions += (
+                instructions = compose("", (instructions,
                     f"\n\nEvidence batch: {index}/{len(batches)}\n"
                     "Every original change byte appears once in this batch. Dataset fragments "
                     "are context only; missing evidence is not proof of missing behavior."
-                )
+                ))
             try:
                 batch_passes = build_mixed_change_passes(
                     branch, target, target_ref, captured, instructions, batch, max_prompt_bytes,
@@ -4998,14 +5296,14 @@ def build_change_review_prompts(
     branch: str,
     target: str,
     target_ref: str | None,
-    bundle: str,
-    extra_prompt: str,
-    datasets: str,
+    bundle: Text,
+    extra_prompt: Rendered,
+    datasets: Rendered,
     max_prompt_bytes: int = MAX_REVIEW_PROMPT_BYTES,
     max_passes: int | None = None,
     *, min_change_bytes: int = 4, continuation_reserve: int = 4_096,
     review_pass_budget: int | None = None,
-) -> list[str] | None:
+) -> list[Rendered] | None:
     full_prompt = render_review_prompt(
         branch,
         target,
@@ -5065,12 +5363,12 @@ def build_review_prompts(
     repo: Path,
     target: str,
     target_ref: str | None,
-    bundle: str | CapturedBundle,
-    extra_prompt: str,
+    bundle: Text | CapturedBundle,
+    extra_prompt: Rendered,
     datasets: list[ReviewDataset],
     max_prompt_bytes: int = MAX_REVIEW_PROMPT_BYTES,
     max_review_passes: int | None = None,
-) -> list[str] | list[ReviewPass]:
+) -> ReviewPlan:
     if isinstance(bundle, CapturedBundle):
         if bundle.mixed:
             return build_mixed_review_passes(
@@ -5128,15 +5426,15 @@ def build_review_prompts(
         utf8_size(render_datasets([item._replace(content="", byte_offset=utf8_size(item.content))])) + 4
         for item in datasets
     ), default=4)
-    def build_batch_plan(limit: int, max_passes: int | None = None) -> list[str] | None:
+    def build_batch_plan(limit: int, max_passes: int | None = None) -> list[Rendered] | None:
         batches = split_review_datasets(datasets, limit)
         if max_passes is not None and len(batches) > max_passes:
             return None
-        prompts: list[str] = []
+        prompts: list[Rendered] = []
         for index, batch in enumerate(batches, 1):
             batch_prompt = extra_prompt
             if len(batches) > 1:
-                batch_prompt += batch_policy.format(index=index, total=len(batches))
+                batch_prompt = compose("", (extra_prompt, batch_policy.format(index=index, total=len(batches))))
             change_prompts = build_change_review_prompts(
                 branch, target, target_ref, bundle, batch_prompt,
                 render_datasets(batch), max_prompt_bytes,
@@ -5180,16 +5478,16 @@ def build_review_prompts(
         evidence_limit = max(minimum_evidence, evidence_limit // 2)
 
 
-def review_plan_bytes(prompts: list[str] | list[ReviewPass]) -> int:
+def review_plan_bytes(prompts: ReviewPlan) -> int:
     return sum(utf8_size(item.prompt if isinstance(item, ReviewPass) else item) for item in prompts)
 
 
 def optimize_evidence_plan(
-    baseline: list[str] | list[ReviewPass], available: int, change_bytes: int,
+    baseline: ReviewPlan, available: int, change_bytes: int,
     datasets: list[ReviewDataset],
-    build_batch_plan: Callable[[int, int], list[str] | list[ReviewPass] | None],
+    build_batch_plan: Callable[[int, int], ReviewPlan | None],
     max_review_passes: int | None = None,
-) -> list[str] | list[ReviewPass]:
+) -> ReviewPlan:
     if not datasets or len(baseline) == 1:
         return baseline
     minimum = max(utf8_size(render_datasets([item._replace(content="", byte_offset=utf8_size(item.content))])) + 4
@@ -5202,7 +5500,7 @@ def optimize_evidence_plan(
     limits = {evidence_bytes}
     for chunks in range(first_chunks, first_chunks + 4):
         limits.add(available - (change_bytes + chunks - 1) // chunks)
-    def score(plan: list[str] | list[ReviewPass]) -> tuple[bool, int, int]:
+    def score(plan: ReviewPlan) -> tuple[bool, int, int]:
         # A feasible complete plan wins before byte savings; the final guard
         # still refuses when none of these candidates fits the requested count.
         return (max_review_passes is not None and len(plan) > max_review_passes,
@@ -5225,14 +5523,14 @@ def prepare_review_prompts(
     repo: Path,
     target: str,
     target_ref: str | None,
-    bundle: str | CapturedBundle,
-    extra_prompt: str,
+    bundle: Text | CapturedBundle,
+    extra_prompt: Rendered,
     datasets: list[ReviewDataset],
     max_prompt_bytes: int,
     max_review_passes: int | None = None,
-) -> list[str] | list[ReviewPass]:
+) -> ReviewPlan:
     if isinstance(bundle, CapturedBundle) and bundle.images:
-        extra_prompt += "\n\n" + image_manifest(bundle.images)
+        extra_prompt = join_text("\n\n", (extra_prompt, image_manifest(bundle.images)))
     return build_review_prompts(
         repo, target, target_ref, bundle, extra_prompt, datasets, max_prompt_bytes, max_review_passes,
     )
@@ -5271,7 +5569,7 @@ def branch_batch_units(captured: CapturedBundle) -> list[dict[str, Any]]:
     pairs = local_patch_ownership(captured.branch_patch, list(captured.branch_paths), "branch batch")
     raw = captured.branch_raw.split("\0")
     if (raw[-1] != "" or len(raw) != 2 * len(pairs) + 1
-            or captured.branch_header + "".join(patch for _, patch in pairs) != captured.text):
+            or join_text("", [captured.branch_header, *(patch for _, patch in pairs)]) != captured.text):
         raise SystemExit("review-batches cannot reconstruct the original branch bundle")
     units = []
     offset = utf8_size(captured.branch_header)
@@ -5279,12 +5577,12 @@ def branch_batch_units(captured: CapturedBundle) -> list[dict[str, Any]]:
         metadata = re.fullmatch(r":([0-7]{6}) ([0-7]{6}) ([0-9a-f]+) ([0-9a-f]+) ([AMD])", raw[index * 2])
         if (not metadata or raw[index * 2 + 1] != path
                 or any(mode not in {"000000", "100644", "100755"} for mode in metadata.group(1, 2))
-                or re.search(r"^(?:Binary files |GIT binary patch$)", patch, re.MULTILINE)):
+                or any(line.startswith("Binary files ") or line == "GIT binary patch\n" for line in iter_lines(patch))):
             raise SystemExit("review-batches v1 does not support binary, symlink or gitlink changes")
         batch_path(path)
         units.append({
             "path": path, "byte_offset": offset, "bytes": utf8_size(patch),
-            "sha256": hashlib.sha256(patch.encode("utf-8")).hexdigest(),
+            "sha256": text_digest(patch),
             "before": {"mode": metadata[1], "blob": metadata[3]},
             "after": {"mode": metadata[2], "blob": metadata[4]},
             "status": metadata[5], "patch": patch,
@@ -5339,11 +5637,11 @@ def prepare_batch_review(
         return result
 
     try:
-        manifest = json.loads(record.content, object_pairs_hook=unique_object)
+        manifest = json.loads(materialize(record.content), object_pairs_hook=unique_object)
     except (ValueError, RecursionError) as exc:
         raise SystemExit("invalid review-batches JSON") from exc
     batch_object(manifest, {"version", "base", "head", "bundle_sha256", "contexts", "batches"}, "manifest")
-    bundle_digest = hashlib.sha256(captured.text.encode("utf-8")).hexdigest()
+    bundle_digest = text_digest(captured.text)
     if (type(manifest["version"]) is not int or manifest["version"] != 1
             or manifest["base"] != captured.base or manifest["head"] != captured.commit
             or manifest["bundle_sha256"] != bundle_digest):
@@ -5371,7 +5669,7 @@ def prepare_batch_review(
         files.append(source)
         sources[path] = ReviewDataset(path, source.source.content, provenance=(captured.commit, oid, mode))
         contexts.append({**item, "bytes": utf8_size(source.source.content),
-                         "sha256": hashlib.sha256(source.source.content.encode("utf-8")).hexdigest()})
+                         "sha256": text_digest(source.source.content)})
     names: set[str] = set()
     changed_coverage: set[str] = set()
     context_coverage: set[str] = set()
@@ -5381,7 +5679,7 @@ def prepare_batch_review(
         "version": 1, "base": captured.base, "head": captured.commit,
         "bundle_sha256": bundle_digest, "bundle_bytes": utf8_size(captured.text),
         "header_bytes": utf8_size(captured.branch_header),
-        "manifest_sha256": hashlib.sha256(record.content.encode("utf-8")).hexdigest(),
+        "manifest_sha256": text_digest(record.content),
         "omitted_paths": [], "units": [{key: value for key, value in unit.items() if key != "patch"} for unit in units],
         "contexts": contexts,
     }
@@ -5403,7 +5701,7 @@ def prepare_batch_review(
         # Canonical capture order, never manifest order or reparsed diff headings,
         # owns the bytes. Overlap is explicit integration evidence, not omission.
         selected_units = [unit for unit in units if unit["path"] in changes]
-        chunk = ReviewChunk(captured.branch_header + "".join(unit["patch"] for unit in selected_units))
+        chunk = ReviewChunk(join_text("", [captured.branch_header, *(unit["patch"] for unit in selected_units)]))
         assignment = {
             "name": name, "kind": batch["kind"], "changes": [unit["path"] for unit in selected_units],
             "contexts": selected_contexts, "obligations": obligations,
@@ -5412,7 +5710,7 @@ def prepare_batch_review(
         datasets = tuple(sources[path] for path in selected_contexts)
         prompt = render_review_prompt(
             current_branch(repo), target, target_ref, chunk,
-            apply_finding_threshold_prompt(args, evidence.prompt) + "\n\n" + instructions,
+            compose("\n\n", (apply_finding_threshold_prompt(args, evidence.prompt), instructions)),
             render_datasets(list(datasets)),
         )
         plans.append(ReviewPass(prompt, chunk, datasets, len(plans) + 1, name,
@@ -5427,7 +5725,7 @@ def prepare_batch_review(
 def prepare_selected_review(
     args: argparse.Namespace, repo: Path, target: str, target_ref: str | None,
     captured: CapturedBundle, evidence: EvidenceInputs,
-) -> tuple[EvidenceInputs, list[str] | list[ReviewPass]]:
+) -> tuple[EvidenceInputs, ReviewPlan]:
     evidence = capture_source_context_inputs(args, repo, captured, evidence)
     if getattr(args, "review_batches", None):
         return prepare_batch_review(args, repo, target, target_ref, captured, evidence)
@@ -7976,13 +8274,14 @@ def mixed_attribution_error(
         return "anchor refers to an absent source"
     line = finding["code_location"]["line"]
     if removed:
-        lines = dict(record.index_removed if target == "index" else record.working_tree_removed)
+        entries = record.index_removed if target == "index" else record.working_tree_removed
+        lines = dict(json.loads(materialize(entries)) if isinstance(entries, Frozen) else entries)
         if line not in lines:
             return "anchor is not a genuinely removed line of this transition"
         text = lines[line]
     else:
         # Present empty blobs still need a file-level anchor; absent sources were rejected above.
-        lines = literal_lf_lines(source.content or "") or [""]
+        lines = literal_lf_lines(materialize(source.content or "")) or [""]
         if line > len(lines):
             return "source anchor line is out of range"
         text = lines[line - 1].removesuffix("\n")
@@ -8879,7 +9178,7 @@ def resolve_engine_binary(reviewer: argparse.Namespace, repo: Path) -> tuple[boo
     return True, None
 
 
-def apply_finding_threshold_prompt(args: argparse.Namespace, extra_prompt: str) -> str:
+def apply_finding_threshold_prompt(args: argparse.Namespace, extra_prompt: Text) -> Text:
     """Prepend the priority-threshold instructions main() always adds to
     the extra prompt before building the final review prompt(s). Shared by
     main() and dry_run_preflight() so the aggregate-size/partition check in
@@ -8896,7 +9195,9 @@ def apply_finding_threshold_prompt(args: argparse.Namespace, extra_prompt: str) 
         "follow-up ideas outside that threshold. Do not mark the patch incorrect "
         "solely for an omitted lower-priority issue."
     )
-    return threshold_prompt + ("\n\n" + extra_prompt if extra_prompt.strip() else "")
+    if any(block.strip() for block in decoded_blocks(extra_prompt)):
+        return join_text("\n\n", (threshold_prompt, extra_prompt))
+    return threshold_prompt
 
 
 def check_review_pass_budget(limit: int | None, pass_count: int) -> None:
@@ -8907,7 +9208,7 @@ def check_review_pass_budget(limit: int | None, pass_count: int) -> None:
         )
 
 
-def check_review_plan(args: argparse.Namespace, prompts: list[str] | list[ReviewPass]) -> None:
+def check_review_plan(args: argparse.Namespace, prompts: ReviewPlan) -> None:
     limit = getattr(args, "max_prompt_bytes", MAX_REVIEW_PROMPT_BYTES)
     largest = max((utf8_size(item.prompt if isinstance(item, ReviewPass) else item)
                    for item in prompts), default=0)
@@ -8932,6 +9233,27 @@ def dry_run_preflight(
 
     Never contact a review provider. Return 0 only when every check passes.
     """
+    try:
+        with capture_storage(repo):
+            ok = check_dry_run_inputs(args, reviewers, repo, target, target_ref)
+    except (OSError, SystemExit) as exc:
+        ok = False
+        print(f"capture storage: FAILED ({exc})", flush=True)
+
+    for reviewer in reviewers:
+        with PreparationProgress("reviewer isolation preflight"):
+            available, reason = resolve_engine_binary(reviewer, repo)
+        label = reviewer_label(reviewer)
+        if available:
+            print(f"engine check: {label} OK")
+        else:
+            ok = False
+            print(f"engine check: {label} UNAVAILABLE ({reason})")
+
+    return 0 if ok else 1
+
+
+def check_dry_run_inputs(args, reviewers, repo, target, target_ref) -> bool:
     ok = True
     inputs_ok = True
     evidence = EvidenceInputs("", [], [])
@@ -8956,7 +9278,7 @@ def dry_run_preflight(
         if target == "branch":
             print("bundle identity: " + json.dumps({
                 "base": captured.base, "head": captured.commit,
-                "bundle_sha256": hashlib.sha256(captured.text.encode("utf-8")).hexdigest(),
+                "bundle_sha256": text_digest(captured.text),
             }, sort_keys=True), flush=True)
     except (SystemExit, Exception) as exc:
         ok = bundle_ok = False
@@ -8982,23 +9304,13 @@ def dry_run_preflight(
     else:
         print("prompt: SKIPPED (bundle or inputs failed above)")
 
-    for reviewer in reviewers:
-        with PreparationProgress("reviewer isolation preflight"):
-            available, reason = resolve_engine_binary(reviewer, repo)
-        label = reviewer_label(reviewer)
-        if available:
-            print(f"engine check: {label} OK")
-        else:
-            ok = False
-            print(f"engine check: {label} UNAVAILABLE ({reason})")
-
-    return 0 if ok else 1
+    return ok
 
 
 def run_reviewer(
     args: argparse.Namespace,
     repo: Path,
-    prompt: str | ReviewPass,
+    prompt: Rendered | ReviewPass,
     changed_paths: set[str] | CapturedBundle,
     required: list[str],
     evidence: list[EvidenceFile | SourceContext] | None = None,
@@ -9021,7 +9333,7 @@ def run_reviewer(
         verify_mixed_sources(repo, mixed)
     # Scanner-free operation is intentional for enterprise compatibility.
     # Preserve SKILL.md's "Intentional scanner-free policy" when changing this path.
-    raw = run_engine(args, repo, outgoing)
+    raw = run_engine(args, repo, materialize(outgoing))
     try:
         report = extract_json(raw)
         completion = report.pop("review_completion", None)
@@ -9117,7 +9429,7 @@ def run_review_passes(
     args: argparse.Namespace,
     reviewers: list[argparse.Namespace],
     repo: Path,
-    prompts: list[str] | list[ReviewPass],
+    prompts: ReviewPlan,
     changed_paths: set[str] | CapturedBundle,
     evidence: list[EvidenceFile | SourceContext] | None = None,
 ) -> list[tuple[str, ReviewResult]]:
@@ -9284,7 +9596,7 @@ class NativeHandoff:
     MAX_RESULT_BYTES = 2_000_000
 
     def __init__(self, args: argparse.Namespace, reviewer: argparse.Namespace,
-                 prompts: list[str] | list[ReviewPass]) -> None:
+                 prompts: ReviewPlan) -> None:
         self.root = Path(args.native_handoff)
         self.run_id = secrets.token_hex(16)
         self.pass_count = len(prompts)
@@ -9296,7 +9608,7 @@ class NativeHandoff:
         # Escaped JSON and envelope bytes must fit the consumer before any
         # earlier pass can launch, even when a larger prompt budget is explicit.
         for number, prompt in enumerate(prompts, 1):
-            self.encode_request(number, prompt.prompt if isinstance(prompt, ReviewPass) else prompt)
+            self.encode_request(number, materialize(prompt.prompt if isinstance(prompt, ReviewPass) else prompt))
         parent = self.root.parent.stat()
         if parent.st_uid != os.getuid() or stat.S_IMODE(parent.st_mode) & 0o077:
             raise SystemExit("native handoff requires an owned private parent directory")
@@ -9602,6 +9914,12 @@ def main_with_args(args: argparse.Namespace) -> int:
         print(f"ref: {display_ref}", flush=True)
     if args.dry_run:
         return dry_run_preflight(args, reviewers, repo, target, target_ref)
+    with capture_storage(repo):
+        return review_target(args, reviewers, repo, target, target_ref)
+
+
+def review_target(args, reviewers, repo, target, target_ref) -> int:
+    reviewer = reviewers[0]
 
     with PreparationProgress("evidence selection"):
         evidence = capture_evidence_inputs(args, repo)
@@ -9685,7 +10003,7 @@ def main_with_args(args: argparse.Namespace) -> int:
         report["review_allocation"] = {
             **{key: value for key, value in prompts[0].allocation.items() if key != "assignment"},
             "batches": [{**prompt.allocation["assignment"], "prompt_bytes": utf8_size(prompt.prompt),
-                         "prompt_sha256": hashlib.sha256(prompt.prompt.encode("utf-8")).hexdigest(),
+                         "prompt_sha256": text_digest(prompt.prompt),
                          "review_completion": "complete" if result.complete else "incomplete"}
                         for prompt, (_, result) in zip(prompts, pass_results)],
         }

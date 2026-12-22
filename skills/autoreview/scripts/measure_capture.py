@@ -24,6 +24,7 @@ def measure(size_mib: int) -> dict[str, object]:
     namespace = runpy.run_path(str(helper))
     env = {key: value for key, value in os.environ.items() if not key.startswith("GIT_")}
     env.update(GIT_CONFIG_GLOBAL=os.devnull, GIT_CONFIG_NOSYSTEM="1",
+               GIT_AUTHOR_DATE="2026-01-01T00:00:00Z", GIT_COMMITTER_DATE="2026-01-01T00:00:00Z",
                GIT_AUTHOR_NAME="Fixture", GIT_AUTHOR_EMAIL="fixture@example.invalid",
                GIT_COMMITTER_NAME="Fixture", GIT_COMMITTER_EMAIL="fixture@example.invalid")
     with tempfile.TemporaryDirectory(prefix="autoreview-memory-") as directory:
@@ -46,7 +47,7 @@ def measure(size_mib: int) -> dict[str, object]:
         base = git("rev-parse", "HEAD")
         write_source("after ")
         git("commit", "-qam", "candidate")
-        with contextlib.redirect_stdout(io.StringIO()):
+        with contextlib.redirect_stdout(io.StringIO()), namespace["capture_storage"](repo):
             previous = sys.argv
             try:
                 sys.argv = [str(helper), "--mode", "branch", "--base", base,
@@ -64,6 +65,11 @@ def measure(size_mib: int) -> dict[str, object]:
                 args, repo, "branch", base, captured, evidence,
             )
             namespace["check_review_plan"](args, prompts)
+            digest = hashlib.sha256()
+            for prompt in prompts:
+                data = namespace["materialize"](prompt).encode()
+                digest.update(len(data).to_bytes(8, "big"))
+                digest.update(data)
             namespace["verify_evidence"](repo, evidence.files)
             namespace["verify_mixed_sources"](repo, captured.mixed)
             if namespace["source_tree_snapshot"](repo) != snapshot:
@@ -75,13 +81,16 @@ def measure(size_mib: int) -> dict[str, object]:
         return {
             "helper_sha256": hashlib.sha256(helper.read_bytes()).hexdigest(),
             "source_bytes_per_side": size_mib * 1024 * 1024,
-            "bundle_bytes": len(captured.text.encode("utf-8")),
+            "bundle_bytes": namespace["utf8_size"](captured.text),
             "passes": len(prompts),
-            "prompt_bytes": sum(len(prompt.encode("utf-8")) for prompt in prompts),
+            "prompt_bytes": namespace["review_plan_bytes"](prompts),
+            "prompts_sha256": digest.hexdigest(),
+            "child_peak_rss_bytes": resource.getrusage(resource.RUSAGE_CHILDREN).ru_maxrss
+            * (1 if sys.platform == "darwin" else 1024),
             "python_peak_bytes": peak,
             "process_peak_rss_bytes": rss if sys.platform == "darwin" else rss * 1024,
             "elapsed_seconds": round(elapsed, 3),
-            "scope": "capture, evidence, partition, prompt retention and final revalidation; no reviewer",
+            "scope": "capture, evidence, partition, sequential prompt rendering and final revalidation; no reviewer",
         }
 
 
@@ -93,8 +102,8 @@ def main() -> None:
     if os.name != "posix":
         parser.error("this development measurement requires Linux or macOS resource accounting")
     sizes = [args.worker] if args.worker is not None else args.sizes_mib
-    if any(size < 1 or size > 16 for size in sizes):
-        parser.error("synthetic measurements are limited to 1-16 MiB per side")
+    if any(size < 1 or size > 64 for size in sizes):
+        parser.error("synthetic measurements are limited to 1-64 MiB per side")
     if args.worker is not None:
         print(json.dumps(measure(args.worker), sort_keys=True))
     else:

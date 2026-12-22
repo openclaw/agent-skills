@@ -257,9 +257,10 @@ are partitioned; by default every change is reviewed against every evidence batc
 instructions and required context must fit per pass, or preparation fails.
 Each pass must finish its own assessment; a failed pass never yields partial clean.
 
-Capture still buffers complete inputs and prepared passes. See the development
-[memory contract and measurement](references/capture-memory.md) for the scoped
-streaming follow-up; prompt limits do not bound process memory.
+Autoreview spools frozen text and Git patches in private temporary storage
+outside the repository. Leave room for the inputs and their formatted copies.
+The helper checks the full plan before sending one prompt at a time.
+See [capture memory and measurement](references/capture-memory.md).
 
 For a large committed branch with distinct owner contracts, opt in to
 `--review-batches <repo-relative-manifest.json>`. The versioned operator allocation

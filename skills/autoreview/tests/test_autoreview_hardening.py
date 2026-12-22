@@ -1681,7 +1681,8 @@ class AutoreviewHardeningTests(unittest.TestCase):
             self.assertEqual(source, repo)
             return snapshot
 
-        with mock.patch.dict(self.helper["main_impl"].__globals__, {
+        with self.helper["capture_storage"](repo) as spool, mock.patch.dict(self.helper["main_impl"].__globals__, {
+            "capture_storage": lambda _repo: contextlib.nullcontext(spool),
             "repo_root": lambda: repo,
             "preflight_git": functools.cache(self.helper["preflight_git"]),
             "current_branch": functools.cache(self.helper["current_branch"]),
@@ -2460,6 +2461,188 @@ class AutoreviewHardeningTests(unittest.TestCase):
                 self.assertEqual(result["findings"], [])
                 self.assertEqual(result["scope_rejected_findings"], [finding])
                 self.assertEqual(result["review_status"], "incomplete")
+
+    def test_spooled_capture_keeps_complete_mixed_and_evidence_prompts(self):
+        with self.preparation_fixture("--dataset", "evidence/note.md") as (repo, sends, *_):
+            source = repo / "source.md"
+            source.write_bytes("index 🦞\r\nsecond\n".encode())
+            git(repo, "add", "source.md")
+            source.write_bytes("working 🦞\r\nsecond\n".encode())
+            record = b"z" * 65535 + "😀\r\n".encode()
+            (repo / "notes.txt").write_bytes(record + b'\t"text"\n' + b"x" * 510_000)
+            (repo / "evidence/note.md").write_bytes(record * 8 + b"end")
+            args = self.helper["parse_args"]()
+            captured = self.helper["local_bundle"](repo)
+            evidence = self.helper["capture_evidence_inputs"](args, repo)
+            _, expected = self.helper["prepare_selected_review"](args, repo, "local", None, captured, evidence)
+            self.assertGreater(len(expected), 1)
+            self.assertEqual(self.helper["main_impl"](), 0)
+            self.assertEqual(sends, [item.prompt for item in expected])
+
+    def test_sizing_mixed_context_reuses_frozen_source_ranges(self):
+        with self.preparation_fixture() as (repo, *_), self.helper["capture_storage"](repo) as spool:
+            source = repo / "source.md"
+            source.write_bytes(b"staged" * 20000 + b"\n")
+            git(repo, "add", "source.md")
+            source.write_bytes(b"working" * 20000 + b"\n")
+            captured = self.helper["local_bundle"](repo)
+            chunk = self.helper["mixed_bundle_chunk"](captured)
+            before = spool.seek(0, os.SEEK_END)
+            for offset in range(5):
+                context = self.helper["render_mixed_context"](chunk._replace(byte_offset=offset))
+                self.assertGreater(self.helper["utf8_size"](context), 300000)
+                self.assertIn(f"Original bundle byte offset: {offset}", self.helper["materialize"](context))
+            self.assertEqual(spool.seek(0, os.SEEK_END), before)
+
+    def test_spool_bounds_large_single_lines_and_verification_storage(self):
+        import tracemalloc
+
+        with self.preparation_fixture("--dataset", "evidence/note.md") as (repo, *_):
+            line = b"z" * (2 * 1024 * 1024) + b"complete-tail"
+            (repo / "notes.txt").write_bytes(line)
+            (repo / "evidence/note.md").write_bytes(line)
+            args = self.helper["parse_args"]()
+            with self.helper["capture_storage"](repo) as spool:
+                tracemalloc.start()
+                try:
+                    evidence = self.helper["capture_evidence_inputs"](args, repo)
+                    captured = self.helper["local_bundle"](repo)
+                    _, prompts = self.helper["prepare_selected_review"](args, repo, "local", None, captured, evidence)
+                    self.helper["check_review_plan"](args, prompts)
+                    before = spool.seek(0, os.SEEK_END)
+                    self.helper["verify_evidence"](repo, evidence.files)
+                    self.assertEqual(spool.seek(0, os.SEEK_END), before)
+                    tails = sum(self.helper["materialize"](item).count("complete-tail") for item in prompts)
+                    peak = tracemalloc.get_traced_memory()[1]
+                finally:
+                    tracemalloc.stop()
+                self.assertGreater(tails, 2)
+                self.assertGreater(self.helper["review_plan_bytes"](prompts), 32 * 1024 * 1024)
+                self.assertLess(peak, 16 * 1024 * 1024)
+                spool.truncate(0)
+                with self.assertRaisesRegex(SystemExit, "incomplete frozen"):
+                    self.helper["materialize"](prompts[-1])
+            self.assertTrue(spool.closed)
+
+    def test_capture_compares_path_and_descriptor_metadata_separately(self):
+        with tempfile.TemporaryDirectory() as root:
+            repo = Path(root)
+            source = repo / "example.cmd"
+            source.write_bytes(b"echo created\r\n")
+            source.write_bytes(b"echo updated\r\n")
+            fstat = os.fstat
+
+            def descriptor_info(fd):
+                info = fstat(fd)
+                return argparse.Namespace(
+                    st_dev=info.st_dev, st_ino=info.st_ino, st_mode=info.st_mode ^ stat.S_IXUSR,
+                    st_size=info.st_size, st_mtime_ns=info.st_mtime_ns, st_ctime_ns=info.st_ctime_ns + 1,
+                )
+
+            with self.helper["capture_storage"](repo):
+                for lookup in (fstat, descriptor_info):
+                    with mock.patch.object(os, "fstat", lookup):
+                        data = self.helper["read_file_bytes"](source)
+                    self.assertEqual(self.helper["materialize"](data), "echo updated\r\n")
+
+    def test_capture_checks_current_file_before_accepting_the_last_block(self):
+        with tempfile.TemporaryDirectory() as root:
+            repo = Path(root)
+            source = repo / "notes.txt"
+            read = os.read
+            mutations = ["append", "binary", "encoding", "missing"]
+            if os.name != "nt":
+                mutations.extend(["replace", "unlink", "symlink"])
+            for case in mutations:
+                with self.subTest(case=case), self.helper["capture_storage"](repo):
+                    source.unlink(missing_ok=True)
+                    data = b"x" * 131072 + {"binary": b"\0", "encoding": b"\xf0\x9f"}.get(case, b"")
+                    if case != "missing":
+                        source.write_bytes(data)
+                    first = True
+
+                    def change(fd, size):
+                        nonlocal first
+                        block = read(fd, size)
+                        if first:
+                            first = False
+                            if case == "append":
+                                with source.open("ab") as file:
+                                    file.write(b"more")
+                            if case == "replace":
+                                other = repo / "replacement"
+                                other.write_bytes(data)
+                                other.replace(source)
+                            if case in ("unlink", "symlink"):
+                                source.unlink()
+                            if case == "symlink":
+                                other = repo / "target"
+                                other.write_bytes(data)
+                                source.symlink_to(other)
+                        return block
+
+                    with mock.patch.object(os, "read", change), self.assertRaises(SystemExit):
+                        self.helper["capture_evidence_file"](repo, source.name, "--dataset")
+
+    @unittest.skipUnless(os.name == "nt", "Windows named temporary files")
+    def test_windows_spool_denies_reopen_and_deletes_on_close(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            repo = root / "repo"
+            repo.mkdir()
+            create = self.helper["capture_spool"]
+            with mock.patch.dict(create.__globals__, {"safe_temp_root": lambda _: root}):
+                with create(repo) as file:
+                    file.write(b"private fixture")
+                    file.flush()
+                    path, = root.glob("autoreview-*.tmp")
+                    with self.assertRaises(PermissionError):
+                        path.read_bytes()
+                self.assertFalse(path.exists())
+
+    def test_spool_is_private_and_retired_on_every_exit(self):
+        for case in ("complete", "preparation", "mutation", "invalid", "timeout", "cancel"):
+            with self.subTest(case=case), self.preparation_fixture("--dataset", "evidence/note.md") as (repo, *_):
+                scope = self.helper["main_impl"].__globals__
+                create = scope["capture_spool"]
+                engine = scope["run_engine"]
+                files = []
+
+                def record_file(*args, **kwargs):
+                    file = create(*args, **kwargs)
+                    files.append(file)
+                    self.assertFalse(os.get_inheritable(file.fileno()))
+                    if os.name == "posix":
+                        info = os.fstat(file.fileno())
+                        self.assertEqual(info.st_uid, os.getuid())
+                        self.assertEqual(info.st_mode & 0o077, 0)
+                        self.assertEqual(info.st_nlink, 0)
+                    return file
+
+                def review(*args):
+                    self.assertFalse(files[0].closed)
+                    if case == "mutation":
+                        (repo / "evidence/note.md").unlink()
+                    if case == "invalid":
+                        return "{}"
+                    if case == "timeout":
+                        result = self.helper["TimedOutEngineProcess"]([], 124, "", "timed out")
+                        raise self.helper["ReviewerUnavailable"]("timed out", result=result)
+                    if case == "cancel":
+                        raise self.helper["EngineInterrupted"](130)
+                    return engine(*args)
+
+                if case == "preparation":
+                    (repo / "notes.txt").write_bytes(b"bad\xff")
+                with mock.patch.dict(scope, {"capture_spool": record_file, "run_engine": review}):
+                    if case == "complete":
+                        self.assertEqual(self.helper["main_impl"](), 0)
+                    else:
+                        error = self.helper["EngineInterrupted"] if case == "cancel" else SystemExit
+                        with self.assertRaises(error):
+                            self.helper["main_impl"]()
+                self.assertTrue(files and all(file.closed for file in files))
+                self.assertIsNone(self.helper["capture_file"].get())
 
     def test_preparation_reuses_untracked_capture_and_keeps_three_full_snapshots(self):
         for explicit in (False, True):
@@ -4130,6 +4313,9 @@ time.sleep(60)
                    if not key.startswith("AUTOREVIEW_") or key == "AUTOREVIEW_GIT"}
             env.update({"HOME": str(root), "USERPROFILE": str(root), "CODEX_HOME": str(root),
                         "AUTOREVIEW_FAKE_RECORD": str(root / "record.json")})
+            scratch = root / "scratch"
+            scratch.mkdir(mode=0o700)
+            env["TMPDIR"] = str(scratch)
             for primary, fallback, explicit in (
                 ("gpt-6.2-sol", "gpt-6.1-sol", False),
                 ("gpt-6.2-sol", None, True),
@@ -4139,6 +4325,8 @@ time.sleep(60)
             ):
                 # Even a schema-valid output file cannot override the failing child exit.
                 failure = (
+                    'with Path(record + ".prompts").open("a") as stream:\n'
+                    '    print(json.dumps(json.loads(Path(record).read_text())["stdin"]), file=stream)\n'
                     'model = args[args.index("--model") + 1]\n'
                     f'if model == {primary!r}:\n'
                     '    print(json.dumps({"type": "error", "message": '
@@ -4169,7 +4357,13 @@ time.sleep(60)
                         self.assertEqual(policy in planned.stdout, disabled)
                         self.assertEqual(f"fallback_model: {fallback}" in planned.stdout, retry)
                         self.assertFalse(report.exists())
+                        prompts = root / "record.json.prompts"
+                        prompts.unlink(missing_ok=True)
                         result = subprocess.run(argv, cwd=repo, env=env, text=True, capture_output=True, timeout=30)
+                        self.assertEqual(list(scratch.iterdir()), [])
+                        delivered = prompts.read_text().splitlines()
+                        self.assertEqual(len(delivered), 2 if retry else 1)
+                        self.assertEqual(delivered[0], delivered[-1])
                         self.assertEqual(result.returncode, 0 if retry else 1, result.stdout + result.stderr)
                         self.assertEqual(policy in result.stdout, disabled)
                         self.assertEqual(f"fallback_model: {fallback}" in result.stdout, retry)
