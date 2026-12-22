@@ -35,7 +35,9 @@ here.
 
 ## Quick Start
 
-The installer uses Node.js and its standard library. On Windows, run
+The installer uses Node.js and its standard library. Omit `--target` to use
+the default directory. Explicit paths must contain a non-whitespace character.
+On Windows, run
 `node scripts/install-skills.cjs` with the same options as the Unix examples.
 Each installed skill declares its own runtime requirements.
 
@@ -139,6 +141,11 @@ Contribute shared improvements here first. After active reviews finish, update
 this checkout once to update every symlinked consumer. Copy-mode installations
 need `node scripts/install-skills.cjs --mode copy --force autoreview` after the
 source update. Review runs do not download or update code automatically.
+
+Codex branch reviews compare [changed images](skills/autoreview/references/images.md)
+from both commits. Deleted images use metadata unless you opt in to sharing
+their former pixels with `--review-deleted-images`. For a legacy CSV or TSV,
+see [reversible byte escapes](skills/autoreview/references/git-and-context.md#legacy-delimited-text).
 
 For pinned source archives, upgrade/rollback steps, and copy-versus-symlink
 identity limits, see [source installation](docs/RELEASING.md#installing-a-pinned-source).

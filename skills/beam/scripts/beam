@@ -39,6 +39,11 @@ Guests use their own Cloudflare Access sign-in or BEAM_ACCESS_TOKEN, never a sha
 The hook command reads Claude Code or Codex hook JSON from stdin. Raw transcripts never leave the machine.`);
 }
 
+const valueOptions = new Set([
+  "session", "session-id", "sessionId", "thread-id", "threadId", "beam-id", "endpoint",
+  "state", "cli", "agent", "profile-dir", "request-id", "message", "timeout", "max-chars", "entry-max-chars",
+]);
+
 function parseArgs(argv) {
   const result = { _: [] };
   for (let index = 0; index < argv.length; index++) {
@@ -47,14 +52,19 @@ function parseArgs(argv) {
       result._.push(argument);
       continue;
     }
-    const key = argument.slice(2);
-    const value = argv[index + 1];
-    if (value == null || value.startsWith("--")) {
+    const separator = argument.indexOf("=");
+    const key = argument.slice(2, separator < 0 ? undefined : separator);
+    const value = separator < 0 ? argv[index + 1] : argument.slice(separator + 1);
+    const missing = value == null || (separator < 0 && value.startsWith("--"));
+    if (valueOptions.has(key) && (missing || !value.trim())) {
+      throw new Error(`Nonblank value required for --${key}`);
+    }
+    if (missing) {
       result[key] = true;
       continue;
     }
     result[key] = value;
-    index++;
+    if (separator < 0) index++;
   }
   return result;
 }

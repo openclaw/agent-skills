@@ -273,6 +273,17 @@ test("line-limited sessions disclose omitted source content", () => {
   assert.match(output, /"sourceTruncated":true/);
 });
 
+test("blank scope arguments fail before discovery or export", () => {
+  const dir = tempDir();
+  for (const [command, flag] of [["find", "--root"], ["find", "--cwd"], ["find", "--since-days"],
+    ["html", "--exclude-session"], ["render", "--out"], ["preview", "--session"]]) {
+    for (const values of [[], [""], [" \t"]]) {
+      assert.throws(() => run([command, "--root", dir, flag, ...values]),
+        (error) => error.status === 1 && error.stdout === "" && error.stderr.includes(flag + " requires"));
+    }
+  }
+});
+
 test("invalid character limits fail without replacing the output", () => {
   const dir = tempDir();
   const session = path.join(dir, "session.jsonl");

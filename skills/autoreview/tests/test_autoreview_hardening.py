@@ -9054,14 +9054,8 @@ os.execv(target, [str(target), *sys.argv[1:]])
                 captured["target_ref"] = target_ref
                 return original(repo_arg, target, target_ref, *rest, **kwargs)
 
-            args = argparse.Namespace(
-                commit=commit,
-                prompt=[],
-                prompt_file=[],
-                dataset=[],
-                max_prompt_bytes=self.helper["MAX_REVIEW_PROMPT_BYTES"],
-                max_priority="P0",
-            )
+            with mock.patch.object(sys, "argv", [str(SCRIPT), "--mode", "commit", "--commit", commit, "--dry-run"]):
+                args = self.helper["parse_args"]()
             stdout = io.StringIO()
             with mock.patch.dict(
                 preflight.__globals__,

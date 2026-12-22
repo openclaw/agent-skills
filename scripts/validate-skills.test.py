@@ -12,6 +12,12 @@ SCRIPT = Path(__file__).with_name("validate-skills")
 
 
 class ValidateSkillsTest(unittest.TestCase):
+    def test_help_only_prints_usage(self) -> None:
+        result = subprocess.run([sys.executable, "-S", SCRIPT, "--help"], capture_output=True, text=True)
+        self.assertEqual(result.returncode, 0)
+        self.assertIn("usage:", result.stdout)
+        self.assertNotIn("validated", result.stdout)
+
     def run_validator(
         self, skills: dict[str, str | bytes] | None
     ) -> subprocess.CompletedProcess[str]:

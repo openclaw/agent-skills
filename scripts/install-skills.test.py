@@ -62,6 +62,42 @@ class InstallSkillsTest(unittest.TestCase):
                 result = subprocess.run(command, env=env, capture_output=True, text=True)
                 self.assertEqual(result.returncode, 0, result.stderr)
                 self.assertEqual(result.stdout, expected.stdout)
+                preview = subprocess.run(
+                    [*command[:-1], "--dry-run", "--target", str(root / "target"), "sample"],
+                    env=env, capture_output=True, text=True,
+                )
+                self.assertEqual(preview.returncode, 0, preview.stderr)
+                self.assertIn("would symlink sample", preview.stdout)
+                self.assertFalse((root / "target").exists())
+
+    @unittest.skipIf(os.name == "nt", "POSIX handoff launcher")
+    def test_installed_handoff_help_and_blank_scopes(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            result = self.run_installer(SCRIPT.parents[1], "--target", tmp, "--mode", "copy", "team-handoff")
+            self.assertEqual(result.returncode, 0, result.stderr)
+            launcher = root / "team-handoff/scripts/team-handoff.sh"
+            environment = {"HOME": tmp, "PATH": os.environ["PATH"]}
+            for command in ([], ["probe"], ["create"], ["status"], ["archive"]):
+                help_run = subprocess.run(["bash", launcher, *command, "--help"], env=environment, capture_output=True)
+                self.assertEqual(help_run.returncode, 0)
+                self.assertTrue(help_run.stdout.startswith(b"Usage:"))
+                self.assertEqual(help_run.stderr, b"")
+            for flag in ("--agent", "--project", "--name", "--base", "--message-file", "--via"):
+                for values in ([], [""], [" \t"], ["--dry-run"]):
+                    failed = subprocess.run(["bash", launcher, "create", "--dry-run", flag, *values],
+                                            env=environment, capture_output=True, text=True)
+                    self.assertEqual(failed.returncode, 2)
+                    self.assertIn(flag, failed.stderr)
+
+    def test_blank_targets_do_not_install_in_working_directory(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = self.make_repo(Path(tmp))
+            for values in ([], [""], [" \t"]):
+                result = self.run_installer(repo, "--dry-run", "--target", *values)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn("--target", result.stderr)
+                self.assertFalse(result.stdout)
 
     @unittest.skipIf(os.name == "nt", "POSIX directory mode")
     def test_copy_from_read_only_skill_preserves_root_permissions(self) -> None:

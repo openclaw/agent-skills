@@ -18,6 +18,8 @@ URL or deployment/test target. Do not offer separate exports.
 
 Default file discovery/rendering reads local Codex, Claude, Pi, and OpenClaw
 logs without network calls. Never upload raw logs.
+Omit optional filters to use defaults. A supplied filter, session or output
+path with a missing or blank value stops before discovery or export.
 Use a new output path for each export. The helper refuses to overwrite existing
 files and creates owner-only files on POSIX. A message with a recognized
 credential assignment, named authentication header or sensitive link is

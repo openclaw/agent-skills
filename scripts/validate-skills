@@ -2,9 +2,13 @@
 
 from __future__ import annotations
 
+import argparse
 import re
 import sys
 from pathlib import Path
+
+if __name__ == "__main__":
+    argparse.ArgumentParser(description="Validate skill names and descriptions in YAML frontmatter.").parse_args()
 
 try:
     import yaml
