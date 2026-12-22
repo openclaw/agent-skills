@@ -124,6 +124,7 @@ Shared agent workflows: install or symlink https://github.com/openclaw/agent-ski
 
 ## Shared Autoreview
 
+Autoreview and its test harness require Python 3.11 or later.
 Install autoreview once with `node scripts/install-skills.cjs autoreview`. The
 default `~/.agents/skills/autoreview` symlink serves every repository. On Windows,
 add `--mode copy` if directory symlinks are unavailable.
@@ -204,7 +205,8 @@ Maintainers can qualify an exact branch through the same cross-platform CI with
 `gh workflow run validate.yml --ref <branch>`; pull requests and main pushes keep
 their automatic validation triggers.
 
-Development checks use Python 3.14 and Node.js 26, matching CI. Install the
+Development checks require Python 3.11 or later. CI tests the installed helper
+on Python 3.11 and runs the full checks with Python 3.14 and Node.js 26. Install the
 development dependencies once, then run the shared check command:
 
 ```sh

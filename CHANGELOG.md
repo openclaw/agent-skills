@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Require Python 3.11 or later for Autoreview, its test harness and development checks so all supported versions can use Pillow 13.
 - Require npm releases to be at least seven days old when resolving development dependencies.
 
 ## 0.10.0 - 2026-12-21

@@ -21,15 +21,11 @@ import sys
 import tempfile
 import threading
 import time
+import tomllib
 import unittest
 import urllib.parse
 from unittest import mock
 from pathlib import Path, PureWindowsPath
-
-try:
-    import tomllib
-except ModuleNotFoundError:
-    import tomli as tomllib
 
 
 SCRIPT = Path(__file__).resolve().parents[1] / "scripts" / "autoreview"

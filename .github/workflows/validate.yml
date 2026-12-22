@@ -23,8 +23,6 @@ jobs:
       matrix:
         include:
           - os: ubuntu-latest
-            python: '3.10'
-          - os: ubuntu-latest
             python: '3.11.18'
           - os: windows-latest
             python: '3.14'
@@ -66,13 +64,11 @@ jobs:
       - name: Qualify installed helper without optional dependencies
         shell: bash
         run: '"$PROOF_PYTHON" -B scripts/installed-autoreview.test.py --archives "$PROOF_ARCHIVES" --extras absent'
-      - name: Install pinned optional proof dependencies
+      - name: Install pinned Pillow
         shell: bash
         run: >-
           "$PROOF_PYTHON" -m pip install --only-binary=:all:
-          "Pillow==12.3.0; python_version < '3.11'"
-          "Pillow==13.0.0; python_version >= '3.11'"
-          tomli==2.5.0
+          Pillow==13.0.0
       - name: Qualify real installed image decoder and TOML parser
         shell: bash
         run: '"$PROOF_PYTHON" -B scripts/installed-autoreview.test.py --archives "$PROOF_ARCHIVES" --extras present'
