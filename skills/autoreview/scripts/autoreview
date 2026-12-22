@@ -3284,7 +3284,7 @@ def capture_branch_files(
 ) -> tuple[tuple[ImageEvidence, ...], tuple[str, ...], set[str]]:
     images: list[ImageEvidence] = []
     escaped = []
-    image_hunks = set()
+    binary_hunks = set()
     binary_paths = set(binary_diff_paths(numstat))
     image_bytes = 0
     records = raw_diff.split("\0")
@@ -3339,25 +3339,25 @@ def capture_branch_files(
                     raise SystemExit(f"non-UTF-8 branch text (use --escape-non-utf8 for byte escapes): {label}")
                 escaped.append(path)
             continue
-        if not image_path:
+        if not image_path and change != "D":
             reason = "unsupported binary" if change == "A" else "binary changes"
             raise SystemExit(f"refusing {reason} in branch diff:\n- {label}")
         if path not in binary_paths:
-            image_hunks.add(path)
+            binary_hunks.add(path)
         image_bytes += path_bytes
         for side, content in sides:
             media_type = image_media_type(path, content)
             if media_type is None:
                 raise SystemExit(f"refusing malformed image in branch diff ({side}):\n- {label}")
             images.append(ImageEvidence(path, media_type, hashlib.sha256(content).hexdigest(), content, change, side))
-    return tuple(images), tuple(escaped), image_hunks
+    return tuple(images), tuple(escaped), binary_hunks
 
 
 def projected_branch_patch(
-    data: bytes | Frozen, paths: list[str], raw_diff: str, escaped: tuple[str, ...], image_hunks: set[str],
+    data: bytes | Frozen, paths: list[str], raw_diff: str, escaped: tuple[str, ...], binary_hunks: set[str],
 ) -> Text:
     sections = diff_section_paths(paths, raw_diff, "branch")
-    selected = set(escaped) | image_hunks
+    selected = set(escaped) | binary_hunks
     patch = data if isinstance(data, Frozen) else Frozen(io.BytesIO(data), 0, len(data))
 
     def blocks():
@@ -3374,8 +3374,8 @@ def projected_branch_patch(
                 yield from unit.blocks()
                 continue
             yield from unit.span(0, hunk + 1).blocks()
-            if path in image_hunks:
-                yield b"Binary files differ (image)\n"
+            if path in binary_hunks:
+                yield b"Binary files differ\n"
                 continue
             decoder = codecs.getincrementaldecoder("utf-8")("backslashreplace")
             for block in unit.span(hunk + 1, unit.size).blocks():
@@ -4259,14 +4259,14 @@ def branch_bundle(
         record for record in branch_numstat.split("\0")
         if record.split("\t", 2)[-1] not in compressed
     )
-    images, escaped, image_hunks = capture_branch_files(
+    images, escaped, binary_hunks = capture_branch_files(
         repo, image_raw, image_numstat, omitted_paths,
         escape_non_utf8=escape_non_utf8, review_deleted_images=review_deleted_images,
     )
     patch_args = ("diff-tree", *COMMIT_DIFF_FLAGS, "--patch", "--end-of-options", merge_base, head_ref)
     branch_patch = (
-        projected_branch_patch(git_capture(repo, *patch_args), branch_paths, branch_raw, escaped, image_hunks)
-        if escaped or image_hunks else git(repo, *patch_args)
+        projected_branch_patch(git_capture(repo, *patch_args), branch_paths, branch_raw, escaped, binary_hunks)
+        if escaped or binary_hunks else git(repo, *patch_args)
     )
     original_patch = branch_patch
     if compressed:

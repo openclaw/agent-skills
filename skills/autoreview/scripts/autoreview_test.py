@@ -518,6 +518,17 @@ class AutoreviewImageGitTests(unittest.TestCase):
         self.assertEqual([i.content for i in captured.images], [AutoreviewImageEvidenceTests.PNG])
         self.assertNotIn("IHDR", captured.text)
 
+    def test_forced_text_binary_deletion_keeps_only_metadata(self):
+        self.commit(".gitattributes", b"*.bin diff\n")
+        self.commit("asset.bin", b"\x00REMOVED_BINARY")
+        self.git("rm", "asset.bin")
+        self.commit("text.txt", b"ordinary edit\n")
+        captured = AUTOREVIEW.branch_bundle(self.repo, "HEAD^", review_deleted_images=True)
+        self.assertEqual(captured.images, ())
+        self.assertIn("deleted file mode", captured.text)
+        self.assertNotIn("REMOVED_BINARY", captured.text)
+        self.assertIn("+ordinary edit", captured.text)
+
     def test_forced_text_image_hunks_are_metadata_only_next_to_escaped_text(self):
         from PIL import Image
         self.commit(".gitattributes", b"*.png diff\n")

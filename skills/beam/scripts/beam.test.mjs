@@ -1037,29 +1037,22 @@ test(
     );
     fs.chmodSync(executable, 0o755);
 
-    const result = await run(
-      [
-        "publish",
-        "--snapshot",
-        "--endpoint",
-        "https://beam.invalid/api/v1/beam/sessions",
-        "--session",
-        session,
-        "--timeout",
-        "50",
-      ],
-      {
-        env: {
-          BEAM_ACCESS_TOKEN: "",
-          BEAM_AUTH_TOKEN: "",
-          BEAM_TEST_ARGS: argsFile,
-          PATH: `${binDir}${path.delimiter}${process.env.PATH}`,
-        },
-      },
-    );
+    const endpoint = "https://beam.invalid/api/v1/beam/sessions";
+    async function checkApp(expected) {
+      fs.rmSync(argsFile, { force: true });
+      const result = await run(
+        ["publish", "--snapshot", "--endpoint", endpoint, "--session", session, "--timeout", "50"],
+        { env: { BEAM_TEST_ARGS: argsFile, PATH: binDir } },
+      );
+      assert.equal(result.code, 1);
+      assert.equal(fs.readFileSync(argsFile, "utf8").trim(), `access token --app=${expected}`);
+    }
 
-    assert.equal(result.code, 1);
-    assert.equal(fs.readFileSync(argsFile, "utf8").trim(), "access token --app=https://beam.invalid");
+    await checkApp(new URL(endpoint).origin);
+    if (process.env.BEAM_TEST_NATIVE_CLI) {
+      fs.symlinkSync(path.resolve(process.env.BEAM_TEST_NATIVE_CLI), path.join(binDir, "beam"));
+      await checkApp(endpoint);
+    }
   },
 );
 
