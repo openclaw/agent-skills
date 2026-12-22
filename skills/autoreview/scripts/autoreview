@@ -3545,6 +3545,27 @@ def linked_worktree_boundary(
             topology, before, hashlib.sha256(backlink_bytes).hexdigest())
 
 
+def worktree_path_filter(repo: Path) -> Callable[[Path], bool]:
+    result = git_result(repo, "worktree", "list", "--porcelain", "-z", check=False)
+    if result.returncode == 129:
+        listing = git_result(repo, "worktree", "list", "--porcelain").stdout
+        records = "\n\n" + os.path.normcase(listing)
+        return lambda path: f"\n\nworktree {os.path.normcase(path.as_posix())}\n" in records
+    if result.returncode != 0:
+        raise SystemExit(
+            f"Git failed while reading review data ({result.returncode}): "
+            f"{display_escape(result.stderr or result.stdout, 1000, multiline=True)}"
+        )
+    if not result.stdout.endswith("\0"):
+        raise SystemExit("invalid NUL-delimited Git worktree inventory")
+    registered = {
+        Path(record.removeprefix("worktree ")).resolve()
+        for record in result.stdout.split("\0")
+        if record.startswith("worktree ")
+    }
+    return registered.__contains__
+
+
 def untracked_sources(
     repo: Path, claimed_paths: list[str] | tuple[str, ...] = (),
 ) -> UntrackedSources:
@@ -3565,11 +3586,7 @@ def untracked_sources(
     ]
     if not directories:
         return UntrackedSources(files)
-    registered = {
-        Path(record.removeprefix("worktree ")).resolve()
-        for record in git_path_list(repo, "worktree", "list", "--porcelain", "-z")
-        if record.startswith("worktree ")
-    }
+    listed = worktree_path_filter(repo)
     root = repo.resolve()
     common_dir = (root / git(repo, "rev-parse", "--git-common-dir").removesuffix("\n")).resolve()
     worktrees_dir = (root / git(repo, "rev-parse", "--git-path", "worktrees").removesuffix("\n")).resolve()
@@ -3578,7 +3595,7 @@ def untracked_sources(
         candidate = root / rel
         path = candidate.resolve()
         if (candidate.is_symlink() or path == root
-                or not is_within(path, root) or path not in registered):
+                or not is_within(path, root) or not listed(path)):
             continue
         if boundary := linked_worktree_boundary(repo, path, common_dir, worktrees_dir):
             worktrees.append((rel, boundary))

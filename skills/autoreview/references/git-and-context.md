@@ -4,6 +4,9 @@
 
 - Registered nested linked checkouts from same repository: outside current review
   scope; presence/edits do not make parent dirty. Ordinary adjacent files stay included.
+- Git 2.34 lacks NUL-delimited worktree listings. Match whole paths from the
+  NUL-delimited untracked list and verify each checkout’s Git directory and
+  backlink before excluding it. A newline in a path can resemble another entry.
 - Revalidate worktree boundaries without changing Git ignore rules.
 
 - Regular tracked RFC source companions may use a credential-named RFC directory:
