@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- Distinguish non-UTF-8 text from binary changes in Autoreview and support reversible byte escapes for legacy CSV and TSV branch diffs with `--escape-non-utf8`. Thanks @mdsakalu. (#467)
+- Compare both versions of modified PNG, JPEG and WebP files in Codex branch reviews. Use `--review-deleted-images` to inspect removed images as well.
+- Fix the Unix installer treating its own path as a skill name on recent Node.js versions.
+- Reject missing or blank scope and path values before installation, review, export or handoff. Fix top-level help for Team Handoff and the skill validator.
+
 ## 0.11.0 - 2026-12-22
 
 **Highlights:** Autoreview uses less memory on large diffs and now requires **Python 3.11 or later**. Development dependency updates exclude npm releases less than seven days old.

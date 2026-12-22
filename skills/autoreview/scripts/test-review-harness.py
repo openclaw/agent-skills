@@ -124,10 +124,14 @@ def parse_args(argv: list[str]) -> argparse.Namespace:
     )
     target = parser.add_mutually_exclusive_group()
     target.add_argument("--fixture", choices=("malicious", "benign"), default="malicious")
-    target.add_argument("--replay", type=Path, metavar="JSON",
+    target.add_argument("--replay", metavar="JSON",
                         help="Read old and new prompts and cases keyed by full commit ID.")
     parser.add_argument("--engine", action="append", choices=ENGINES, dest="engines")
     args = parser.parse_args(argv)
+    if args.replay is not None:
+        if not args.replay.strip():
+            parser.error("--replay requires a nonblank path")
+        args.replay = Path(args.replay)
     if args.replay and args.engines and args.engines != ["codex"]:
         parser.error("replay uses one Codex reviewer")
     return args

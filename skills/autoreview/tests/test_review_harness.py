@@ -18,6 +18,14 @@ SCRIPT = Path(__file__).resolve().parents[1] / "scripts" / "autoreview"
 
 
 class ReviewHarnessTests(unittest.TestCase):
+    def test_blank_replay_path_is_a_usage_error(self) -> None:
+        harness = runpy.run_path(str(SCRIPT.with_name("test-review-harness.py")))
+        for value in ("", " \t"):
+            with contextlib.redirect_stderr(io.StringIO()) as errors, self.assertRaises(SystemExit) as caught:
+                harness["parse_args"](["--replay", value])
+            self.assertEqual(caught.exception.code, 2)
+            self.assertIn("--replay", errors.getvalue())
+
     def test_python_floor_for_both_entrypoints(self) -> None:
         for script in (SCRIPT, SCRIPT.with_name("test-review-harness.py")):
             with self.subTest(script=script), mock.patch.object(sys, "version_info", (3, 10)):

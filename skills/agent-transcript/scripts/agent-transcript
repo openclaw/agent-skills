@@ -25,6 +25,11 @@ function usage() {
 Local-only. No network calls.`);
 }
 
+const scopeOptions = new Set([
+  "query", "cwd", "since-days", "root", "max-files", "scan-bytes", "limit", "min-score",
+  "session", "thread-id", "threadId", "out", "body", "prs", "exclude-session",
+]);
+
 function parseArgs(argv) {
   const args = { _: [] };
   for (let i = 0; i < argv.length; i++) {
@@ -33,13 +38,20 @@ function parseArgs(argv) {
       args._.push(arg);
       continue;
     }
-    const key = arg.slice(2);
-    const next = argv[i + 1];
-    if (next == null || next.startsWith("--")) {
+    const separator = arg.indexOf("=");
+    const key = arg.slice(2, separator < 0 ? undefined : separator);
+    const next = separator < 0 ? argv[i + 1] : arg.slice(separator + 1);
+    const missing = next == null || (separator < 0 && next.startsWith("--"));
+    if (scopeOptions.has(key) && (missing || !next.trim())) {
+      throw new Error(`--${key} requires a nonblank value`);
+    }
+    if (key === "max-discovery-files" || key === "maxDiscoveryFiles") discoveryLimit({ [key]: missing ? "" : next });
+    if (key === "max-read-bytes" || key === "maxReadBytes") transcriptReadLimit({ [key]: missing ? "" : next });
+    if (missing) {
       args[key] = true;
       continue;
     }
-    i++;
+    if (separator < 0) i++;
     if (args[key] == null) args[key] = next;
     else if (Array.isArray(args[key])) args[key].push(next);
     else args[key] = [args[key], next];

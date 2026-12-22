@@ -9,6 +9,9 @@ Use when the user explicitly asks to beam, publish, or share the current local c
 
 ## Contract
 
+Omit a selector to use discovery. An explicit blank or missing selector,
+endpoint, state file or profile directory stops before discovery or transfer.
+
 - Treat invoking this skill as approval to hand the current conversation to the named destination. `publish` hands off by default; pass `--snapshot` only when the user asks for a read-only share (or for `--complete` snapshots).
 - Never upload raw JSONL, reasoning, system/developer prompts, tool output, environment values, credentials, browser state, cookies, or local paths.
 - The installed helper resolves the exact Claude Code or Codex transcript and cleans it locally. A compatible native `beam` on PATH handles transport and handoff recovery. The bundled sender supports installations without that binary.

@@ -18,6 +18,10 @@ Invoke that installation without changing the consumer's working directory.
 
 ## Setup (once per machine)
 
+Omit optional flags to use configured defaults. Explicit options require
+nonblank values. Run `team-handoff.sh --help` or add `--help` to any command
+to print usage without contacting the Gateway.
+
 1. Operator config, outside any repo:
    `${XDG_CONFIG_HOME:-~/.config}/openclaw/team-handoff.env`
 

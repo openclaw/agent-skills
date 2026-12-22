@@ -30,6 +30,8 @@ Render with the resolved installation:
 node "$SESSION_VIEWER_SKILL_DIR/scripts/session-viewer.ts" <session.jsonl> --out /tmp/session.html --open
 ```
 
+Omit `--out` to use the default filename. Blank input and output paths are refused.
+
 Useful modes:
 
 ```bash

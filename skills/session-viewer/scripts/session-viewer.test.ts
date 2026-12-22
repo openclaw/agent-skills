@@ -1059,6 +1059,16 @@ test("bounded reads reject unexpected EOF and close the file", async (t) => {
   for (const handle of handles) assert.equal(handle.fd, -1);
 });
 
+test("CLI rejects blank output paths before writing", async (t) => {
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), "session-viewer-path-"));
+  t.after(() => fs.rm(dir, { recursive: true, force: true }));
+  const cli = path.resolve("skills/session-viewer/scripts/session-viewer.ts");
+  for (const values of [[], [""], [" \t"], ["--raw"]]) {
+    await assert.rejects(execFileAsync(process.execPath, [cli, "--blank", "--out", ...values], { cwd: dir }), /--out/);
+  }
+  assert.deepEqual(await fs.readdir(dir), []);
+});
+
 test("CLI rejects invalid explicit byte limits without writing an export", async (t) => {
   const dir = await fs.mkdtemp(path.join(os.tmpdir(), "session-viewer-invalid-"));
   t.after(() => fs.rm(dir, { recursive: true, force: true }));

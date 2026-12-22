@@ -66,7 +66,7 @@ function parseArgs(argv: string[]): Options {
     }
     if (arg === "--out") {
       const value = argv[index + 1];
-      if (!value) {
+      if (!value?.trim() || value.startsWith("--") || value === "-h") {
         throw new Error("missing value after --out");
       }
       options.outPath = value;
@@ -84,6 +84,9 @@ function parseArgs(argv: string[]): Options {
     }
     if (arg.startsWith("-")) {
       throw new Error(`unknown option: ${arg}`);
+    }
+    if (!arg.trim()) {
+      throw new Error("blank input session path");
     }
     if (options.inputPath) {
       throw new Error(`unexpected extra input: ${arg}`);

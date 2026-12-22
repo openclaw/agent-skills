@@ -204,12 +204,18 @@ not guarantees conferred on a Copilot subagent.
 
 ## Image review
 
-Codex branch mode supports added single-frame PNG/JPEG/WebP with Pillow and a
+Codex branch mode supports added and modified single-frame PNG/JPEG/WebP with Pillow and a
 vision-capable CLI/model. Before reviewing images, read
 [image limits and prerequisites](references/images.md). Unsupported binary changes
-fail closed. Binary deletions are reviewed as deletion metadata in every mode,
-without Pillow. Materialize partial-clone objects before review; isolated Git
+fail closed. Binary deletions use metadata alone by default. Pass
+`--review-deleted-images` only when the reviewer may see the deleted pixels.
+Materialize partial-clone objects before review. Isolated Git
 intentionally disables lazy network fetching.
+
+## Legacy delimited text
+
+For a non-UTF-8 CSV or TSV in branch mode, opt in to [reversible byte escapes](references/git-and-context.md#legacy-delimited-text)
+with `--escape-non-utf8`. File and Git scope options require nonblank values.
 
 ## Compressed SQL and JSON review
 

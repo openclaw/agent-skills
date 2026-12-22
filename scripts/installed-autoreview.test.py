@@ -370,7 +370,10 @@ if __name__ == "__main__":
     if status is not None:
         bootstrap["exit_test_process"](status)
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--archives", type=Path, required=True)
+    parser.add_argument("--archives", required=True)
     parser.add_argument("--extras", choices=("absent", "present"), required=True)
     OPTIONS = parser.parse_args()
+    if not OPTIONS.archives.strip():
+        parser.error("--archives requires a nonblank directory")
+    OPTIONS.archives = Path(OPTIONS.archives)
     unittest.main(argv=[sys.argv[0]], verbosity=2)

@@ -57,6 +57,27 @@ DRAFT_REPORT = {
 
 
 class AutoreviewVersionTests(unittest.TestCase):
+    def test_unused_engine_environment_does_not_block_explicit_selection(self):
+        with mock.patch.dict(os.environ, {"CLAUDE_BIN": "", "CODEX_BIN": "custom-codex"}), \
+                mock.patch.object(sys, "argv", ["autoreview", "--engine", "codex"]):
+            self.assertEqual(AUTOREVIEW.parse_args().codex_bin, "custom-codex")
+        with mock.patch.dict(os.environ, {"CLAUDE_BIN": "  "}), \
+                mock.patch.object(sys, "argv", ["autoreview", "--engine", "claude"]), \
+                contextlib.redirect_stderr(io.StringIO()) as errors, self.assertRaises(SystemExit):
+            AUTOREVIEW.parse_args()
+        self.assertIn("CLAUDE_BIN", errors.getvalue())
+
+    def test_empty_scope_arguments_fail_before_target_selection(self):
+        for flag in ("--base", "--commit", "--review-batches", "--source-context", "--dataset", "--output"):
+            for values in ([], [""], [" \t"]):
+                with self.subTest(flag=flag, values=values), \
+                        mock.patch.object(sys, "argv", ["autoreview", flag, *values]), \
+                        contextlib.redirect_stderr(io.StringIO()) as errors, \
+                        self.assertRaises(SystemExit) as caught:
+                    AUTOREVIEW.parse_args()
+                self.assertEqual(caught.exception.code, 2)
+                self.assertIn(flag, errors.getvalue())
+
     def test_version_ignores_typed_review_environment_defaults(self) -> None:
         expected = "autoreview source-sha256:" + hashlib.sha256(SCRIPT_PATH.read_bytes()).hexdigest() + "\n"
         for name in ("AUTOREVIEW_MAX_REVIEW_PASSES", "AUTOREVIEW_ENGINE_TIMEOUT_SECONDS"):
@@ -493,17 +514,51 @@ class AutoreviewImageGitTests(unittest.TestCase):
         self.git("rm", "hidden.bin")
         self.git("commit", "-qm", "remove opaque")
         self.commit("portrait.png", AutoreviewImageEvidenceTests.PNG)
-        # Forced textual image patches must never be lossily decoded or
-        # silently reviewed without pixels. The existing UTF-8 gate refuses.
-        with self.assertRaisesRegex(SystemExit, "non-UTF-8 Git output"):
-            AUTOREVIEW.branch_bundle(self.repo, self.base)
+        captured = AUTOREVIEW.branch_bundle(self.repo, self.base)
+        self.assertEqual([i.content for i in captured.images], [AutoreviewImageEvidenceTests.PNG])
+        self.assertNotIn("IHDR", captured.text)
 
-    def test_modified_images_refuse_but_deletions_keep_only_metadata(self):
+    def test_forced_text_image_hunks_are_metadata_only_next_to_escaped_text(self):
+        from PIL import Image
+        self.commit(".gitattributes", b"*.png diff\n")
+        self.commit("docs.png", AutoreviewImageEvidenceTests.PNG)
+        base = self.git("rev-parse", "HEAD").strip()
+        self.commit("items.csv", b"caf\xe9,1\n")
+        updated = io.BytesIO()
+        Image.new("RGB", (3, 1), "yellow").save(updated, format="PNG")
+        self.commit("docs.png", updated.getvalue())
+        with AUTOREVIEW.capture_storage(self.repo):
+            captured = AUTOREVIEW.branch_bundle(self.repo, base, escape_non_utf8=True)
+            self.assertEqual([i.content for i in captured.images], [AutoreviewImageEvidenceTests.PNG, updated.getvalue()])
+            text = AUTOREVIEW.materialize(captured.text)
+            self.assertIn("Binary files", text)
+            self.assertNotIn("IHDR", text)
+            self.assertIn("+caf\\xe9,1", text)
+        self.git("rm", "docs.png")
+        self.git("commit", "-qm", "delete")
+        for opt_in in (False, True):
+            deleted = AUTOREVIEW.branch_bundle(self.repo, "HEAD^", review_deleted_images=opt_in)
+            self.assertEqual([i.content for i in deleted.images], [updated.getvalue()] if opt_in else [])
+            self.assertIn("deleted file mode", deleted.text)
+            self.assertNotIn("IHDR", deleted.text)
+
+    def test_modified_images_use_both_commits_and_deletions_require_opt_in_for_pixels(self):
+        from PIL import Image
+        updated = io.BytesIO()
+        Image.new("RGB", (2, 1), "green").save(updated, format="PNG")
         self.commit("portrait.png", AutoreviewImageEvidenceTests.PNG)
         base = self.git("rev-parse", "HEAD").strip()
-        self.commit("portrait.png", AutoreviewImageEvidenceTests.PNG + b"x")
-        with self.assertRaisesRegex(SystemExit, "only added images"):
-            AUTOREVIEW.branch_bundle(self.repo, base)
+        self.commit("portrait.png", updated.getvalue())
+        (self.repo / "portrait.png").write_bytes(b"dirty")
+        captured = AUTOREVIEW.branch_bundle(self.repo, base)
+        self.assertEqual([i.content for i in captured.images], [AutoreviewImageEvidenceTests.PNG, updated.getvalue()])
+        manifest = AUTOREVIEW.image_manifest(captured.images)
+        self.assertIn("change=M side=before", manifest)
+        self.assertIn("change=M side=after", manifest)
+        with mock.patch.object(AUTOREVIEW, "MAX_REVIEW_IMAGE_TOTAL_BYTES", len(updated.getvalue())):
+            with self.assertRaisesRegex(SystemExit, "encoded image"):
+                AUTOREVIEW.branch_bundle(self.repo, base)
+        (self.repo / "portrait.png").write_bytes(updated.getvalue())
         self.git("rm", "portrait.png")
         self.git("commit", "-qm", "delete")
         with mock.patch.object(AUTOREVIEW, "image_media_type", side_effect=AssertionError("decoded deletion")):
@@ -511,6 +566,46 @@ class AutoreviewImageGitTests(unittest.TestCase):
         self.assertEqual(captured.images, ())
         self.assertIn("portrait.png", captured.paths)
         self.assertIn("Binary files ", captured.text)
+        deleted = AUTOREVIEW.branch_bundle(self.repo, base, review_deleted_images=True)
+        self.assertEqual([i.content for i in deleted.images], [AutoreviewImageEvidenceTests.PNG])
+        self.assertIn("change=D side=before", AUTOREVIEW.image_manifest(deleted.images))
+
+    def test_malformed_old_or_new_image_fails_the_whole_change(self):
+        self.commit("portrait.png", b"\0bad")
+        self.commit("portrait.png", AutoreviewImageEvidenceTests.PNG)
+        with self.assertRaisesRegex(SystemExit, "malformed image"):
+            AUTOREVIEW.branch_bundle(self.repo, "HEAD^")
+        self.commit("portrait.png", b"\0bad")
+        with self.assertRaisesRegex(SystemExit, "malformed image"):
+            AUTOREVIEW.branch_bundle(self.repo, "HEAD^")
+
+    def test_legacy_csv_is_explicit_lossless_and_spooled(self):
+        self.commit("items.csv", b"item,qty\ncaf\xe9,1\n")
+        self.commit("items.csv", b"item,qty\ncaf\xe9,2\nliteral\\xe9,3\n")
+        with self.assertRaisesRegex(SystemExit, "non-UTF-8.*--escape-non-utf8.*items.csv"):
+            AUTOREVIEW.branch_bundle(self.repo, "HEAD^")
+        self.commit("text.txt", b"literal\\xe9\n")
+        for storage in (contextlib.nullcontext(), AUTOREVIEW.capture_storage(self.repo)):
+            with storage:
+                captured = AUTOREVIEW.branch_bundle(self.repo, "HEAD~2", escape_non_utf8=True)
+                text = AUTOREVIEW.materialize(captured.text)
+                self.assertIn("-caf\\xe9,1\n+caf\\xe9,2\n+literal\\\\xe9,3", text)
+                self.assertIn("+literal\\xe9\n", text)
+                self.assertNotIn("\ufffd", text)
+                self.assertIn("non-UTF-8", text)
+
+    def test_legacy_opt_in_never_overrides_binary_detection(self):
+        self.commit(".gitattributes", b"*.csv diff\n")
+        self.commit("opaque.csv", b"a,\xe9\n" + b"x" * 70000 + b"\0")
+        with self.assertRaisesRegex(SystemExit, "binary"):
+            AUTOREVIEW.branch_bundle(self.repo, "HEAD^", escape_non_utf8=True)
+        self.commit("opaque.bin", b"\xff\xfe")
+        with self.assertRaisesRegex(SystemExit, "non-UTF-8"):
+            AUTOREVIEW.branch_bundle(self.repo, "HEAD^", escape_non_utf8=True)
+        self.commit(".gitattributes", b"*.csv -diff\n")
+        self.commit("text.csv", b"a,\xe9\n")
+        with self.assertRaisesRegex(SystemExit, "binary"):
+            AUTOREVIEW.branch_bundle(self.repo, "HEAD^", escape_non_utf8=True)
 
     def test_sensitive_images_are_not_attached(self):
         self.commit(".ssh/portrait.png", AutoreviewImageEvidenceTests.PNG)

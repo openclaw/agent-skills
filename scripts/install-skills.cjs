@@ -109,6 +109,7 @@ async function main() {
   let args;
   try {
     args = parseArgs({
+      args: process.argv.slice(2),
       allowPositionals: true,
       options: {
         target: { type: "string", default: "~/.agents/skills" },
@@ -127,6 +128,10 @@ async function main() {
   if (flags.help) {
     console.log(usage);
     return 0;
+  }
+  if (!flags.target.trim()) {
+    console.error("--target requires a nonblank directory");
+    return 2;
   }
   if (flags.mode !== "copy" && flags.mode !== "symlink") {
     console.error(`invalid --mode: ${flags.mode}`);
