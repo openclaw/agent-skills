@@ -2,8 +2,12 @@
 
 ## Unreleased
 
-- Distinguish non-UTF-8 text from binary changes in Autoreview and support reversible byte escapes for legacy CSV and TSV branch diffs with `--escape-non-utf8`. Thanks @mdsakalu. (#467)
+## 0.12.0 - 2026-12-22
+
+**Highlights:** Autoreview now compares both versions of modified images and can review legacy CSV and TSV files as text. The Unix installer works again on current Node.js versions. Missing or blank scope and path values are rejected early.
+
 - Compare both versions of modified PNG, JPEG and WebP files in Codex branch reviews. Use `--review-deleted-images` to inspect removed images as well.
+- Distinguish non-UTF-8 text from binary changes in Autoreview and support reversible byte escapes for legacy CSV and TSV branch diffs with `--escape-non-utf8`. Thanks @mdsakalu. (#467)
 - Fix the Unix installer treating its own path as a skill name on recent Node.js versions.
 - Reject missing or blank scope and path values before installation, review, export or handoff. Fix top-level help for Team Handoff and the skill validator.
 
