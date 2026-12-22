@@ -38,5 +38,13 @@ jobs:
       test-command: |
         python3 -m venv "$RUNNER_TEMP/release-venv"
         "$RUNNER_TEMP/release-venv/bin/pip" install -r requirements-dev.txt
-        npx --yes --package=node@26.15.1 --call 'npm ci --ignore-scripts'
-        PATH="$RUNNER_TEMP/release-venv/bin:$PATH" npx --yes --package=node@26.15.1 --call 'python scripts/check-skills'
+        node_version=26.15.1
+        node_sha256=382e7f8a496c242fcfa2063d23d7904cb5b0629a6cb059e26548f047511e41ae
+        curl --fail --silent --show-error --location --proto '=https' --retry 3 \
+          "https://nodejs.org/dist/v$node_version/node-v$node_version-linux-x64.tar.xz" -o "$RUNNER_TEMP/node.tar.xz"
+        printf '%s  %s\n' "$node_sha256" "$RUNNER_TEMP/node.tar.xz" | sha256sum --check -
+        mkdir "$RUNNER_TEMP/release-node"
+        tar -xJf "$RUNNER_TEMP/node.tar.xz" -C "$RUNNER_TEMP/release-node" --strip-components=1
+        export PATH="$RUNNER_TEMP/release-node/bin:$RUNNER_TEMP/release-venv/bin:$PATH"
+        npm ci --ignore-scripts
+        python scripts/check-skills
