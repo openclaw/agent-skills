@@ -328,19 +328,11 @@ import base64, importlib.util, json, runpy, sys
 from pathlib import Path
 helper, config, extras = sys.argv[1:]
 assert (importlib.util.find_spec("PIL") is not None) == (extras == "present")
-assert (importlib.util.find_spec("tomli") is not None) == (extras == "present")
 native = runpy.run_path(helper)
 Path(config).write_text('[route]\nname = "fixture 雪"\nretries = 2\n', encoding="utf-8")
-try:
-    result = native["load_codex_auth_config"](Path(config), strict=True)
-except SystemExit as error:
-    assert sys.version_info[:2] == (3, 10) and extras == "absent", str(error)
-    assert "Python 3.11 or tomli" in str(error)
-    parser = "unavailable"
-else:
-    assert result == {"route": {"name": "fixture 雪", "retries": 2}}, result
-    parser = "tomllib" if sys.version_info >= (3, 11) else "tomli"
-    assert parser in sys.modules
+result = native["load_codex_auth_config"](Path(config), strict=True)
+assert result == {"route": {"name": "fixture 雪", "retries": 2}}, result
+assert "tomllib" in sys.modules
 png = base64.b64decode("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=")
 try:
     media_type = native["image_media_type"]("fixture.png", png)
@@ -351,7 +343,7 @@ except SystemExit as error:
 else:
     assert extras == "present" and media_type == "image/png", media_type
     image = media_type
-print(json.dumps({"parser": parser, "image": image}))
+print(json.dumps({"parser": "tomllib", "image": image}))
 '''
                 config = scratch / "operator-fixture.toml"
                 result = run([sys.executable, "-I", "-B", "-c", probe,

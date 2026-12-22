@@ -94,11 +94,7 @@ Profile settings remain ignored. Force configured route before subscription atte
 - Selector must match `model_provider` in operator's external `CODEX_HOME/config.toml`.
   Accepts one bare or simply quoted identifier; overrides cannot supply provider
   definitions or other capabilities.
-- Provider discovery and projection require Python 3.11+ or `tomli`. The legacy
-  reader supports subscription login settings. If authentication fails and
-  AutoReview cannot read the provider settings, it reports the missing parser.
-  On older Python versions, run `python -m pip install tomli` with AutoReview's interpreter.
-
+- Provider discovery and projection use Python 3.11’s standard library `tomllib`.
 - Selected route must use an absolute `https` base URL with a host and no userinfo,
   query, or fragment (including empty `?`/`#`). OpenAI-compatible Responses gateways
   are supported; `http` is refused, including loopback. The configured URL is
@@ -139,7 +135,7 @@ Profile settings remain ignored. Force configured route before subscription atte
   must be user-owned, external to the reviewed repository, with no group/world
   writable ancestry (root-owned sticky temporary ancestors are allowed).
   Repository-owned symlink provenance and multiply linked config files are refused.
-  Requires Python 3.11 or `tomli`. Windows hostname selection fails closed because
+  Windows hostname selection fails closed because
   this ownership check does not attest Windows ACLs; existing routes are unchanged.
 - Selects from all top-level named provider definitions, independently of the
   active `model_provider`. Exactly one definition must match. Case, IDNA DNS names

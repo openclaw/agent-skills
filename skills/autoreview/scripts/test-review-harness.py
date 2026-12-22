@@ -14,6 +14,10 @@ from collections.abc import Callable
 from pathlib import Path
 
 
+if sys.version_info < (3, 11):
+    raise SystemExit("Python 3.11 or newer is required to run test-review-harness.")
+
+
 ENGINES = ("codex", "claude", "amp", "pi", "kimi")
 DEFAULT_ENGINES = ("codex", "claude")
 

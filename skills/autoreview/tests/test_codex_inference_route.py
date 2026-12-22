@@ -11,14 +11,10 @@ import stat
 import subprocess
 import sys
 import tempfile
+import tomllib
 import unittest
 from pathlib import Path
 from unittest import mock
-
-try:
-    import tomllib
-except ModuleNotFoundError:
-    import tomli as tomllib
 
 from .test_autoreview_hardening import init_repo, load_helper, write_executable
 
@@ -301,33 +297,30 @@ class CodexInferenceRouteTests(unittest.TestCase):
     def test_default_keeps_legacy_auth_only_behavior_with_unrelated_routes(self):
         self.args.codex_config = []
         for provider in ("openai", "review_api", "unsupported-provider"):
-            for without_parser in (False, True):
-                with self.subTest(provider=provider, without_parser=without_parser):
-                    self.config.update({
-                        "model_provider": provider, "profile": "operator-profile",
-                        "openai_base_url": "https://example.invalid/operator",
-                        "forced_login_method": "api",
-                    })
-                    self.provider["base_url"] = "https://example.invalid/custom"
-                    self.write_config()
-                    modules = {"tomllib": None, "tomli": None} if without_parser else {}
-                    with (
-                        mock.patch.dict(sys.modules, modules),
-                        mock.patch.dict(os.environ, {"HOME": str(self.repo)}),
-                        mock.patch.dict(self.helper["run_codex"].__globals__, {
-                            "codex_auth_helper_home": mock.Mock(side_effect=AssertionError("default route must not validate helper HOME")),
-                        }),
+            with self.subTest(provider=provider):
+                self.config.update({
+                    "model_provider": provider, "profile": "operator-profile",
+                    "openai_base_url": "https://example.invalid/operator",
+                    "forced_login_method": "api",
+                })
+                self.provider["base_url"] = "https://example.invalid/custom"
+                self.write_config()
+                with (
+                    mock.patch.dict(os.environ, {"HOME": str(self.repo)}),
+                    mock.patch.dict(self.helper["run_codex"].__globals__, {
+                        "codex_auth_helper_home": mock.Mock(side_effect=AssertionError("default route must not validate helper HOME")),
+                    }),
+                ):
+                    observed = self.run_review()
+                    self.assertEqual(observed["flags"]["cli_auth_credentials_store"], '"file"')
+                    self.assertEqual(observed["flags"]["forced_login_method"], '"api"')
+                    for key in (
+                        "model_provider", "model_catalog_json", "model_context_window",
+                        "model_auto_compact_token_limit", "model_auto_compact_token_limit_scope",
+                        "profile", "openai_base_url", "model_providers.review_api.auth.command",
                     ):
-                        observed = self.run_review()
-                        self.assertEqual(observed["flags"]["cli_auth_credentials_store"], '"file"')
-                        self.assertEqual(observed["flags"]["forced_login_method"], '"api"')
-                        for key in (
-                            "model_provider", "model_catalog_json", "model_context_window",
-                            "model_auto_compact_token_limit", "model_auto_compact_token_limit_scope",
-                            "profile", "openai_base_url", "model_providers.review_api.auth.command",
-                        ):
-                            self.assertNotIn(key, observed["flags"])
-                        self.assertEqual(self.available(), (True, None))
+                        self.assertNotIn(key, observed["flags"])
+                    self.assertEqual(self.available(), (True, None))
 
     def test_tuning_override_alone_does_not_select_operator_route(self):
         self.args.codex_config = ["model_context_window=240000"]
@@ -446,11 +439,6 @@ class CodexInferenceRouteTests(unittest.TestCase):
         self.config["model_catalog_json"] = str(repo_catalogue)
         self.write_config()
         self.assert_route_refused()
-
-    def test_explicit_projection_requires_toml_parser(self):
-        self.write_config()
-        with mock.patch.dict(sys.modules, {"tomllib": None, "tomli": None}):
-            self.assert_route_refused()
 
     def test_relative_catalogue_and_auth_cwd_use_the_operator_config_directory(self):
         working_dir = self.home / "credential files"
@@ -1161,8 +1149,6 @@ class CodexHostnameRouteTests(unittest.TestCase):
             config.write_bytes(contents)
             self.assert_route_refused()
         config.write_bytes(before)
-        with mock.patch.dict(sys.modules, {"tomllib": None, "tomli": None}):
-            self.assert_route_refused()
         repo_config = self.repo / "operator.toml"
         repo_config.write_bytes(before)
         config.unlink()

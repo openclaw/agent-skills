@@ -33,7 +33,7 @@ AUTOREVIEW="$HOME/.agents/skills/autoreview/scripts/autoreview"
 
 Install from the canonical checkout: `node scripts/install-skills.cjs autoreview`.
 The default links to this source. Honor custom `--target` paths; here use
-`skills/autoreview/scripts/autoreview`. Windows needs Python 3.10+ or `autoreview.ps1`.
+`skills/autoreview/scripts/autoreview`. Autoreview and its test harness require Python 3.11+.
 POSIX examples execute the entrypoint directly so compatible wrappers can dispatch it.
 On Windows, use `python` for the canonical helper or its `scripts/autoreview.ps1` launcher.
 See `--help` for flags/env overrides. Keep `codex exec`: native `codex review`

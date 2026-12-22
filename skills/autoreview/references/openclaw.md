@@ -8,7 +8,7 @@ validation. There are no reviewer profiles or child-agent collectors.
 
 Honor the [engine-selection rules](../SKILL.md#engines), including explicit engine,
 model and effort choices. Select the route before launch; never switch routes after
-a failed review. Text review requires Python 3.10+, Git and POSIX private-directory
+a failed review. Text review requires Python 3.11+, Git and POSIX private-directory
 permissions. Image review remains Codex-only.
 
 On an authenticated host, run the canonical helper directly:
