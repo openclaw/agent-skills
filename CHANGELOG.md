@@ -2,9 +2,14 @@
 
 ## Unreleased
 
-- Review repositories with nested linked worktrees on Git 2.34, including paths with spaces or newlines. Thanks @finn-atlas. (#470)
+## 0.11.0 - 2026-12-22
+
+**Highlights:** Autoreview uses less memory on large diffs and now requires **Python 3.11 or later**. Development dependency updates exclude npm releases less than seven days old.
+
 - Reduce Autoreview memory use for large diffs and evidence by spooling complete inputs privately and sending one prompt at a time. (#217)
 - Require Python 3.11 or later for Autoreview, its test harness and development checks so all supported versions can use Pillow 13.
+- Use configured Codex providers with stream idle timeouts and stop waiting when Codex reports a missing sign-in. Thanks @daniel-lxs. (#471)
+- Review repositories with nested linked worktrees on Git 2.34, including paths with spaces or newlines. Thanks @finn-atlas. (#470)
 - Require npm releases to be at least seven days old when resolving development dependencies.
 
 ## 0.10.0 - 2026-12-21
