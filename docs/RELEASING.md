@@ -37,6 +37,12 @@ move a tag or overwrite an existing version.
 
 Update `.release-version` with the changelog version in each release preparation PR.
 
+The release tests use the official Node.js Linux x64 archive. When changing
+the Node.js version in validation, update `node_version` and `node_sha256` in
+`release.yml` together. Verify the archive digest against the release’s
+`SHASUMS256.txt` on nodejs.org. This keeps runtime setup independent of the
+seven-day minimum age for npm dependency resolution.
+
 ## Installing a pinned source
 
 Keep the verified source archive and its extracted directory outside the project
