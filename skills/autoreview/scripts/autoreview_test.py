@@ -2672,7 +2672,7 @@ class AutoreviewAuthFallbackTests(unittest.TestCase):
         for stream in ("stdout", "stderr"):
             with self.subTest(stream=stream):
                 line = (json.dumps({"type": "error", "message": "token_expired"})
-                        if stream == "stdout" else "refresh_token_reused")
+                        if stream == "stdout" else "Not logged in. Run `codex login` or set CODEX_API_KEY")
                 script = ("import sys,time; print(" + repr(line)
                           + f", file=sys.{stream}, flush=True); time.sleep(30)")
                 started = time.monotonic()
@@ -2690,11 +2690,12 @@ class AutoreviewAuthFallbackTests(unittest.TestCase):
                 self.assertFalse(AUTOREVIEW._OWNED_PROCESSES)
 
     def test_fallback_selects_only_validated_operator_route(self) -> None:
-        self.configure_provider()
+        self.configure_provider(extra="stream_idle_timeout_ms = 45000\n")
         provider, route = AUTOREVIEW.load_codex_auth_fallback_route(
             self.repo, [], self.failure, command_auth=False,
         )
         self.assertEqual(provider, "review_api")
+        self.assertIn("model_providers.review_api.stream_idle_timeout_ms=45000", route.flags)
         self.assertEqual(route, AUTOREVIEW.load_codex_inference_route(
             self.repo, ["model_provider=review_api"],
         ))
@@ -2724,6 +2725,10 @@ class AutoreviewAuthFallbackTests(unittest.TestCase):
                 self.assertIsNone(AUTOREVIEW.load_codex_auth_fallback_route(
                     self.repo, [], self.failure, command_auth=False,
                 ))
+        self.configure_provider(extra="stream_idle_timeout_ms = true\n")
+        self.assertIsNone(AUTOREVIEW.load_codex_auth_fallback_route(
+            self.repo, [], self.failure, command_auth=False,
+        ))
         self.configure_provider(base_url="http://example.invalid/v1")
         self.assertIsNone(AUTOREVIEW.load_codex_auth_fallback_route(
             self.repo, [], self.failure, command_auth=False,

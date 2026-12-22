@@ -5775,10 +5775,11 @@ def load_codex_inference_route(
     provider = providers.get(provider_id) if isinstance(providers, dict) else None
     extra_fields = {
         "experimental_bearer_token", "supports_standalone_web_search",
-        "request_max_retries", "stream_max_retries", "stream_idle_timeout_ms",
+        "request_max_retries", "stream_max_retries",
     } if hostname is not None else set()
     if not isinstance(provider, dict) or set(provider) - ({
         "name", "base_url", "wire_api", "requires_openai_auth", "supports_websockets", "auth",
+        "stream_idle_timeout_ms",
     } | extra_fields):
         refuse("unsupported provider fields")
     base_url = provider.get("base_url")
@@ -5811,9 +5812,9 @@ def load_codex_inference_route(
         for key in ("supports_standalone_web_search",):
             if key in provider and type(provider[key]) is not bool:
                 refuse("unsupported provider connection settings")
-        for key in ("request_max_retries", "stream_max_retries", "stream_idle_timeout_ms"):
-            if key in provider and (type(provider[key]) is not int or not 0 <= provider[key] <= (1 << 64) - 1):
-                refuse("unsupported provider connection settings")
+    for key in ("request_max_retries", "stream_max_retries", "stream_idle_timeout_ms"):
+        if key in provider and (type(provider[key]) is not int or not 0 <= provider[key] <= (1 << 64) - 1):
+            refuse("unsupported provider connection settings")
     bearer = provider.get("experimental_bearer_token")
     if "experimental_bearer_token" in provider:
         if ("auth" in provider or not isinstance(bearer, str)
@@ -6416,6 +6417,7 @@ CODEX_AUTH_RECOVERY_MARKERS = (
     "401 unauthorized", "http 401", "status code 401", "authentication failed",
 )
 CODEX_AUTH_TERMINAL_MARKERS = (
+    "not logged in. run `codex login` or set codex_api_key",
     "refresh_token_reused", "refresh token has already been used", "token_expired",
     "missing bearer", "invalid api key",
     # Codex emits these permanent token failures without their original error code.
