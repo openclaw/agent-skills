@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Reduce Autoreview memory use for large diffs and evidence by spooling complete inputs privately and sending one prompt at a time. (#217)
 - Require Python 3.11 or later for Autoreview, its test harness and development checks so all supported versions can use Pillow 13.
 - Require npm releases to be at least seven days old when resolving development dependencies.
 
