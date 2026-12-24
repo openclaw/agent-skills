@@ -8868,6 +8868,22 @@ os.execv(target, [str(target), *sys.argv[1:]])
                     self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
                     self.assertIn("outside shared scratch", result.stdout)
                     self.assertFalse(invocations.exists())
+                    recovery = re.search(r'TMPDIR="\$\(([^)]+)\)"', result.stdout)
+                    self.assertIsNotNone(recovery, result.stdout)
+                    private_root = subprocess.check_output(
+                        recovery[1].split(), text=True
+                    ).strip()
+                    recovered = subprocess.run(
+                        result.args,
+                        cwd=repo,
+                        env={**env, "TMPDIR": private_root},
+                        text=True,
+                        capture_output=True,
+                        check=False,
+                    )
+                    self.assertEqual(
+                        recovered.returncode, 0, recovered.stdout + recovered.stderr
+                    )
                     continue
                 self.assertEqual(result.returncode, 0, result.stderr)
                 self.assertIn("bundle: constructible", result.stdout)

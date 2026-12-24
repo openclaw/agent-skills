@@ -253,8 +253,9 @@ completion. The parent must remain outside the repository and cannot be a symlin
 On POSIX, the helper also verifies current-user ownership and private permissions.
 
 On macOS, Codex preflight rejects shared `/tmp` and `/var/tmp` roots, including
-`/private` aliases. Unset shared `TMPDIR`/`TMP`/`TEMP` overrides to use the private
-temporary directory. Reviewer tools cannot access shared scratch or write there.
+`/private` aliases. Rerun with
+`TMPDIR="$(getconf DARWIN_USER_TEMP_DIR)"` to use the private temporary directory;
+unsetting `TMPDIR`/`TMP`/`TEMP` makes Python fall back to `/tmp`. Reviewer tools cannot access shared scratch or write there.
 Other engines/platforms retain their normal isolation.
 
 Do not edit captured inputs during review; sources are verified before sending
