@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Give Dependabot a seven-day cooldown for routine Python and Actions updates. Use one Pillow pin for validation and installed-source checks.
+
 ## 0.12.0 - 2026-12-22
 
 **Highlights:** Autoreview now compares both versions of modified images and can review legacy CSV and TSV files as text. The Unix installer works again on current Node.js versions. Missing or blank scope and path values are rejected early.
