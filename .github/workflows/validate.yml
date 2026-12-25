@@ -66,9 +66,10 @@ jobs:
         run: '"$PROOF_PYTHON" -B scripts/installed-autoreview.test.py --archives "$PROOF_ARCHIVES" --extras absent'
       - name: Install pinned Pillow
         shell: bash
-        run: >-
-          "$PROOF_PYTHON" -m pip install --only-binary=:all:
-          Pillow==13.0.0
+        run: |
+          set -euo pipefail
+          pillow_requirement=$(grep -i '^pillow==' requirements-dev.txt | tr -d '\r')
+          "$PROOF_PYTHON" -m pip install --only-binary=:all: "$pillow_requirement"
       - name: Qualify real installed image decoder and TOML parser
         shell: bash
         run: '"$PROOF_PYTHON" -B scripts/installed-autoreview.test.py --archives "$PROOF_ARCHIVES" --extras present'
