@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Autoreview on macOS now gives a working command when it refuses a shared temporary directory. The old advice to unset `TMPDIR` led to the same refusal.
 - Give Dependabot a seven-day cooldown for routine Python and Actions updates. Use one Pillow pin for validation and installed-source checks.
 
 ## 0.12.0 - 2026-12-22
