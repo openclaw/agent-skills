@@ -1614,6 +1614,12 @@ def _terminate_windows_process_tree(proc: subprocess.Popen) -> bool:
     import ctypes
     from ctypes import wintypes
     trace = os.environ.get("GITHUB_ACTIONS") == "true"
+    print(
+        f"cleanup entered root={proc.pid} handle={getattr(proc, '_handle', None)!r} "
+        f"trace={trace}",
+        file=sys.stderr,
+        flush=True,
+    )
 
     class ProcessEntry32W(ctypes.Structure):
         _fields_ = [
