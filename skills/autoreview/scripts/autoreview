@@ -1613,6 +1613,7 @@ def _terminate_windows_process_tree(proc: subprocess.Popen) -> bool:
         return False
     import ctypes
     from ctypes import wintypes
+    trace = os.environ.get("GITHUB_ACTIONS") == "true"
 
     class ProcessEntry32W(ctypes.Structure):
         _fields_ = [
@@ -1691,6 +1692,8 @@ def _terminate_windows_process_tree(proc: subprocess.Popen) -> bool:
     if popen_handle is None:
         return False
     root_created = creation_time(int(popen_handle))
+    if trace:
+        print(f"cleanup root={proc.pid} created={root_created}", file=sys.__stderr__)
     if root_created is None:
         if proc.poll() is None:
             proc.kill()
@@ -1703,6 +1706,8 @@ def _terminate_windows_process_tree(proc: subprocess.Popen) -> bool:
     children: dict[int, list[int]] = {}
     for pid, parent_pid in initial_parents.items():
         children.setdefault(parent_pid, []).append(pid)
+    if trace:
+        print(f"cleanup initial children={children.get(proc.pid, [])}", file=sys.__stderr__)
     pending = [proc.pid]
     targets: list[tuple[int, int]] = []
     created: dict[int, int] = {}
@@ -1718,6 +1723,11 @@ def _terminate_windows_process_tree(proc: subprocess.Popen) -> bool:
                 if not handle:
                     continue
                 child_created = creation_time(handle)
+                if trace:
+                    print(
+                        f"cleanup opened pid={pid} parent={parent_pid} created={child_created}",
+                        file=sys.__stderr__,
+                    )
                 if child_created is None:
                     kernel32.CloseHandle(handle)
                     continue
@@ -1729,9 +1739,21 @@ def _terminate_windows_process_tree(proc: subprocess.Popen) -> bool:
             children, current_parents or {},
             created, proc.pid, root_created,
         )
+        if trace:
+            print(
+                f"cleanup current={[(pid, (current_parents or {}).get(pid)) for pid, _ in targets]} "
+                f"verified={sorted(verified)}",
+                file=sys.__stderr__,
+            )
         for pid, handle in reversed(targets):
             if pid in verified:
-                kernel32.TerminateProcess(handle, 1)
+                terminated = kernel32.TerminateProcess(handle, 1)
+                if trace:
+                    print(
+                        f"cleanup terminated pid={pid} result={int(terminated)} "
+                        f"error={ctypes.get_last_error()}",
+                        file=sys.__stderr__,
+                    )
         if proc.poll() is None:
             proc.kill()
     finally:
