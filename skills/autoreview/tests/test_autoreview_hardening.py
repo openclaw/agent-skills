@@ -6631,13 +6631,16 @@ time.sleep(60)
         terminate_tree.assert_called_once_with(proc)
         proc.kill.assert_not_called()
 
-    def test_windows_tree_accepts_only_children_alive_before_the_snapshot(self) -> None:
-        check = self.helper["_windows_child_creation_is_owned"]
-        self.assertFalse(check(200, 199, 300))
-        self.assertTrue(check(200, 200, 300))
-        self.assertTrue(check(200, 299, 300))
-        self.assertFalse(check(200, 300, 300))
-        self.assertFalse(check(200, 301, 300))
+    def test_windows_tree_rejects_reused_descendant_process_ids(self) -> None:
+        verify = self.helper["_windows_verified_descendants"]
+        children = {100: [200, 400], 200: [300]}
+        current = {200: 100, 300: 200, 400: 100}
+        opened = {200, 300, 400}
+        self.assertEqual(verify(children, current, opened, 100), opened)
+        self.assertEqual(
+            verify(children, {200: 999, 300: 200, 400: 100}, opened, 100),
+            {400},
+        )
 
     def test_owned_process_registry_terminates_all_tracked_groups(self) -> None:
         terminated: list[object] = []
