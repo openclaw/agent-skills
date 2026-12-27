@@ -3168,6 +3168,40 @@ class AutoreviewAuthFallbackTests(unittest.TestCase):
                     expected,
                 )
 
+    def test_codex_managed_provider_bearer_precedes_account_auth(self) -> None:
+        provider = {
+            "requires_openai_auth": True,
+            "experimental_bearer_token": "synthetic-provider-token",
+        }
+        payload = {"configRequirements": {"requirements": {
+            "allowedLoginMethods": ["chatgpt"],
+            "modelProvider": "gateway",
+            "modelProviders": {"gateway": provider},
+        }}}
+        for bearer, expected in (
+            ("synthetic-provider-token", True), ("", True), (None, False),
+        ):
+            with self.subTest(bearer=bearer):
+                provider["experimental_bearer_token"] = bearer
+                result = subprocess.CompletedProcess([], 0, json.dumps(payload), "")
+                with mock.patch.object(
+                    AUTOREVIEW, "run_auth_status_probe", return_value=result,
+                ):
+                    self.assertEqual(
+                        AUTOREVIEW.codex_environment_auth_present(
+                            self.repo, "/codex", env={},
+                        ),
+                        expected,
+                    )
+        provider["experimental_bearer_token"] = 42
+        result = subprocess.CompletedProcess([], 0, json.dumps(payload), "")
+        with mock.patch.object(
+            AUTOREVIEW, "run_auth_status_probe", return_value=result,
+        ):
+            self.assertIsNone(AUTOREVIEW.codex_startup_auth_policy(
+                self.repo, "/codex", self.repo, env={},
+            ))
+
     def run_codex_attempts(
         self, failures: list[str], *, explicit: bool = False,
         login_missing: bool = False, configured: bool = True,

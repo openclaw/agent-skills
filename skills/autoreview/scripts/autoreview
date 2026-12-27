@@ -7115,8 +7115,14 @@ def codex_startup_auth_policy(
                 provider_environment_auth = bool(
                     env_key and env.get(env_key, "").strip()
                 )
+                bearer_token = provider.get("experimental_bearer_token")
+                if bearer_token is not None and not isinstance(bearer_token, str):
+                    return None
+                provider_bearer_auth = isinstance(bearer_token, str)
                 managed_provider_owns_auth = (
-                    not requires_openai_auth or provider_environment_auth
+                    not requires_openai_auth
+                    or provider_environment_auth
+                    or provider_bearer_auth
                 )
         return CodexStartupAuthPolicy(
             api_login_allowed,
