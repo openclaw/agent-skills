@@ -7001,22 +7001,31 @@ def codex_environment_auth_present(
 ) -> bool:
     if env is None:
         env = safe_engine_env(repo, [Path(codex_bin).parent], engine="codex")
-    if not env.get("CODEX_API_KEY", "").strip():
-        return False
-    return codex_api_login_allowed(
+    has_codex_api_key = bool(env.get("CODEX_API_KEY", "").strip())
+    policy = codex_startup_auth_policy(
         repo, codex_bin, safe_temp_root(repo, engine="codex"),
         env=env, auth_flags=auth_flags,
     )
+    if policy is None:
+        return has_codex_api_key
+    if policy.managed_provider_owns_auth:
+        return True
+    return has_codex_api_key and policy.api_login_allowed is not False
 
 
-def codex_api_login_allowed(
+class CodexStartupAuthPolicy(NamedTuple):
+    api_login_allowed: bool | None
+    managed_provider_owns_auth: bool
+
+
+def codex_startup_auth_policy(
     repo: Path,
     codex_bin: str,
     cwd: Path,
     *,
     env: dict[str, str] | None = None,
     auth_flags: Sequence[str] = (),
-) -> bool:
+) -> CodexStartupAuthPolicy | None:
     if env is None:
         env = safe_engine_env(repo, [Path(codex_bin).parent], engine="codex")
     result = run_auth_status_probe(
@@ -7024,21 +7033,37 @@ def codex_api_login_allowed(
         env=env, label="codex login policy",
     )
     if result is None or result.returncode != 0:
-        return False
+        return None
     try:
         payload = json.loads(result.stdout)
         config_requirements = payload["configRequirements"]
         if not isinstance(config_requirements, dict) or "requirements" not in config_requirements:
-            return False
+            return None
         requirements = config_requirements["requirements"]
         if requirements is None:
-            return True
-        if not isinstance(requirements, dict) or "allowedLoginMethods" not in requirements:
-            return False
-        allowed = requirements["allowedLoginMethods"]
-        return allowed is None or isinstance(allowed, list) and "api" in allowed
+            return CodexStartupAuthPolicy(True, False)
+        if not isinstance(requirements, dict):
+            return None
+        allowed = requirements.get("allowedLoginMethods")
+        api_login_allowed = (
+            "api" in allowed if isinstance(allowed, list) else None
+        )
+        managed_provider_owns_auth = False
+        provider_id = requirements.get("modelProvider")
+        providers = requirements.get("modelProviders")
+        if isinstance(provider_id, str) and isinstance(providers, dict):
+            provider = providers.get(provider_id)
+            if isinstance(provider, dict):
+                requires_openai_auth = provider.get("requires_openai_auth", False)
+                if not isinstance(requires_openai_auth, bool):
+                    return None
+                managed_provider_owns_auth = not requires_openai_auth
+        return CodexStartupAuthPolicy(
+            api_login_allowed,
+            managed_provider_owns_auth,
+        )
     except (json.JSONDecodeError, KeyError, TypeError):
-        return False
+        return None
 
 
 def claude_login_missing(repo: Path, claude_bin: str, cwd: Path) -> bool:
