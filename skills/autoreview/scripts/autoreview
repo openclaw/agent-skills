@@ -1669,6 +1669,11 @@ def _terminate_windows_process_tree(proc: subprocess.Popen) -> bool:
             ctypes.byref(kernel),
             ctypes.byref(user),
         ):
+            if trace:
+                print(
+                    f"cleanup time query handle={handle!r} error={ctypes.get_last_error()}",
+                    file=sys.__stderr__,
+                )
             return None
         return (int(created.dwHighDateTime) << 32) | int(created.dwLowDateTime)
 
