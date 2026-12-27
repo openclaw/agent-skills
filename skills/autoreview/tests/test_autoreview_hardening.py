@@ -7210,7 +7210,6 @@ else:
                 {
                     "ensure_claude_isolation_supported": lambda *_args: None,
                     "resolve_command": lambda *_args: "/usr/bin/claude",
-                    "claude_login_missing": lambda *_args: False,
                     "run_with_heartbeat": fake_run,
                     "safe_engine_env": lambda *_args, **_kwargs: {
                         "CLAUDE_CODE_DISABLE_AUTO_MEMORY": "1"
@@ -7227,33 +7226,6 @@ else:
                 "1",
             )
             self.assertEqual(observed["schema"], self.helper["PROVIDER_SCHEMA"])
-
-    def test_claude_missing_login_stops_before_review(self) -> None:
-        args = argparse.Namespace(
-            claude_allowed_tools=None,
-            claude_bin="claude",
-            fallback_model=None,
-            model=None,
-            stream_engine_output=False,
-            thinking=None,
-            tools=False,
-            web_search=False,
-        )
-        reviewer = mock.Mock()
-        with tempfile.TemporaryDirectory() as tempdir:
-            repo = init_repo(Path(tempdir))
-            with mock.patch.dict(
-                self.helper["run_claude"].__globals__,
-                {
-                    "ensure_claude_isolation_supported": lambda *_args: None,
-                    "resolve_command": lambda *_args: "/usr/bin/claude",
-                    "claude_login_missing": lambda *_args: True,
-                    "run_with_heartbeat": reviewer,
-                },
-            ), self.assertRaises(self.helper["ReviewerUnavailable"]) as caught:
-                self.helper["run_claude"](args, repo, "prompt")
-        self.assertEqual(caught.exception.reason, "engine_failed")
-        reviewer.assert_not_called()
 
     def test_codex_env_rejects_executable_dbus_transport(self) -> None:
         old = os.environ.copy()

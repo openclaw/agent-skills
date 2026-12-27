@@ -2922,7 +2922,7 @@ class AutoreviewAuthFallbackTests(unittest.TestCase):
                 self.assertFalse(AUTOREVIEW.codex_subscription_login_missing(self.repo, "/codex", self.root))
                 self.assertEqual(out.getvalue() + err.getvalue(), "")
 
-    def test_login_probe_deadline_cleans_up_a_launcher_process_tree(self) -> None:
+    def test_login_probe_deadline_cleans_up_tree_and_launches_reviewer(self) -> None:
         started_path = self.root / "probe-child-started"
         late_path = self.root / "probe-child-late"
         pids_path = self.root / "probe-pids"
@@ -2949,16 +2949,36 @@ class AutoreviewAuthFallbackTests(unittest.TestCase):
             f"Path({str(pids_path)!r}).write_text(json.dumps([os.getpid(), child.pid])); "
             "time.sleep(60)"
         )
+        with mock.patch.object(sys, "argv", [
+            "autoreview", "--no-web-search", "--engine-timeout-seconds", "900",
+        ]):
+            args = AUTOREVIEW.reviewer_args(AUTOREVIEW.parse_args())[0]
+        args.model = "review-model"
+        args.fallback_model = None
+        args.codex_config = []
+        review_commands = []
+        real_probe = AUTOREVIEW.run_auth_status_probe
+        real_runner = AUTOREVIEW.run_with_heartbeat
+
+        def probe(_command, cwd, **kwargs):
+            return real_probe([sys.executable, "-c", launcher], cwd, **kwargs)
+
+        def run(command, cwd, **kwargs):
+            if command == [sys.executable, "-c", launcher]:
+                return real_runner(command, cwd, **kwargs)
+            review_commands.append(command)
+            Path(command[command.index("--output-last-message") + 1]).write_text("clean")
+            return subprocess.CompletedProcess(command, 0, "", "")
+
         started = time.monotonic()
         with mock.patch.object(AUTOREVIEW, "AUTH_STATUS_TIMEOUT_SECONDS", 0.5), \
+                mock.patch.object(AUTOREVIEW, "resolve_command", return_value=sys.executable), \
+                mock.patch.object(AUTOREVIEW, "ensure_codex_isolation_supported"), \
+                mock.patch.object(AUTOREVIEW, "run_auth_status_probe", side_effect=probe), \
+                mock.patch.object(AUTOREVIEW, "run_with_heartbeat", side_effect=run), \
                 concurrent.futures.ThreadPoolExecutor(max_workers=1) as executor:
             future = executor.submit(
-                AUTOREVIEW.run_auth_status_probe,
-                [sys.executable, "-c", launcher], self.root,
-                env=AUTOREVIEW.safe_engine_env(
-                    self.repo, [Path(sys.executable).parent], engine="codex",
-                ),
-                label="codex login status",
+                AUTOREVIEW.run_codex, args, self.repo, "same review input",
             )
             deadline = time.monotonic() + 5
             while not pids_path.exists() and time.monotonic() < deadline:
@@ -2966,7 +2986,9 @@ class AutoreviewAuthFallbackTests(unittest.TestCase):
             self.assertTrue(pids_path.exists())
             pids = json.loads(pids_path.read_text())
             result = future.result(timeout=5)
-        self.assertIsInstance(result, AUTOREVIEW.TimedOutEngineProcess)
+        self.assertEqual(result, "clean")
+        self.assertEqual(len(review_commands), 1)
+        self.assertIn("exec", review_commands[0])
         self.assertLess(time.monotonic() - started, 5)
         self.assertFalse(AUTOREVIEW._OWNED_PROCESSES)
         time.sleep(1)
@@ -2975,15 +2997,6 @@ class AutoreviewAuthFallbackTests(unittest.TestCase):
             with self.subTest(pid=pid):
                 self.assertFalse(self.process_is_running(pid))
         self.assertTrue(self.process_is_running(unrelated.pid))
-        next_result = AUTOREVIEW.run_auth_status_probe(
-            [sys.executable, "-c", "print('selected route')"], self.root,
-            env=AUTOREVIEW.safe_engine_env(
-                self.repo, [Path(sys.executable).parent], engine="codex",
-            ),
-            label="selected route",
-        )
-        self.assertEqual(next_result.returncode, 0)
-        self.assertEqual(next_result.stdout.strip(), "selected route")
 
     @staticmethod
     def process_is_running(pid: int) -> bool:
@@ -3130,137 +3143,30 @@ class AutoreviewAuthFallbackTests(unittest.TestCase):
                 self.repo, "/codex", env={"OPENAI_API_KEY": "synthetic-credential"},
             ))
 
-    def test_claude_login_probe_reports_only_confirmed_missing_login(self) -> None:
-        for returncode, payload, expected in (
-            (1, {"loggedIn": False, "authMethod": "none"}, True),
-            (0, {"loggedIn": False, "authMethod": "none"}, False),
-            (0, {"loggedIn": False, "authMethod": "error"}, False),
-            (0, {"loggedIn": True, "authMethod": "api_key"}, False),
-            (1, {"loggedIn": False}, False),
-            (1, {}, False),
-            (1, None, False),
+    def test_codex_managed_provider_environment_key_precedes_account_auth(self) -> None:
+        payload = {"configRequirements": {"requirements": {
+            "allowedLoginMethods": ["chatgpt"],
+            "modelProvider": "gateway",
+            "modelProviders": {"gateway": {
+                "requires_openai_auth": True,
+                "env_key": "OPENAI_API_KEY",
+            }},
+        }}}
+        result = subprocess.CompletedProcess([], 0, json.dumps(payload), "")
+        for env, expected in (
+            ({"OPENAI_API_KEY": "synthetic-credential"}, True),
+            ({"OPENAI_API_KEY": ""}, False),
+            ({}, False),
         ):
-            stdout = json.dumps(payload) if payload is not None else "{"
-            with self.subTest(returncode=returncode, payload=payload), \
-                    mock.patch.object(AUTOREVIEW, "run_with_heartbeat", return_value=subprocess.CompletedProcess(
-                        [], returncode, stdout, "PRIVATE_SENTINEL",
-                    )) as probe, contextlib.redirect_stdout(io.StringIO()) as out, \
-                    contextlib.redirect_stderr(io.StringIO()) as err:
+            with self.subTest(env=env), mock.patch.object(
+                AUTOREVIEW, "run_auth_status_probe", return_value=result,
+            ):
                 self.assertEqual(
-                    AUTOREVIEW.claude_login_missing(self.repo, "/claude", self.root),
+                    AUTOREVIEW.codex_environment_auth_present(
+                        self.repo, "/codex", env=env,
+                    ),
                     expected,
                 )
-                self.assertEqual(out.getvalue() + err.getvalue(), "")
-                self.assertEqual(
-                    probe.call_args.args,
-                    (["/claude", "auth", "status", "--json"], self.root),
-                )
-                kwargs = probe.call_args.kwargs
-                self.assertEqual(
-                    kwargs["env"],
-                    AUTOREVIEW.safe_engine_env(
-                        self.repo, [Path("/claude").parent], engine="claude",
-                    ),
-                )
-                self.assertEqual(kwargs["input_text"], "")
-                self.assertEqual(kwargs["max_runtime_seconds"], 10)
-
-    def test_claude_login_probe_errors_and_timeout_are_unknown(self) -> None:
-        for result in (
-            OSError("PRIVATE_SENTINEL"),
-            AUTOREVIEW.TimedOutEngineProcess(
-                ["/claude", "auth", "status", "--json"], 124, "", "",
-            ),
-        ):
-            with self.subTest(result=type(result).__name__), \
-                    mock.patch.object(
-                        AUTOREVIEW, "run_with_heartbeat",
-                        side_effect=result if isinstance(result, OSError) else None,
-                        return_value=None if isinstance(result, OSError) else result,
-                    ):
-                self.assertFalse(AUTOREVIEW.claude_login_missing(
-                    self.repo, "/claude", self.root,
-                ))
-
-    def test_claude_credential_status_launches_review(self) -> None:
-        args = argparse.Namespace(
-            claude_allowed_tools=None,
-            claude_bin="claude",
-            fallback_model=None,
-            model=None,
-            stream_engine_output=False,
-            thinking=None,
-            tools=False,
-            web_search=False,
-        )
-        launches = []
-
-        def run(command, cwd, **kwargs):
-            if command[1:] == ["auth", "status", "--json"]:
-                return subprocess.CompletedProcess(
-                    command, 0,
-                    json.dumps({"loggedIn": True, "authMethod": "api_key"}), "",
-                )
-            launches.append((command, cwd, kwargs))
-            return subprocess.CompletedProcess(command, 0, "{}", "")
-
-        with mock.patch.object(
-                AUTOREVIEW, "ensure_claude_isolation_supported", return_value=(2, 1, 317),
-            ), \
-                mock.patch.object(AUTOREVIEW, "resolve_command", return_value="/claude"), \
-                mock.patch.object(AUTOREVIEW, "run_with_heartbeat", side_effect=run):
-            self.assertEqual(AUTOREVIEW.run_claude(args, self.repo, "review input"), "{}")
-        self.assertEqual(len(launches), 1)
-        self.assertIn("--print", launches[0][0])
-        self.assertEqual(launches[0][2]["input_text"], "review input")
-
-    def test_unsafe_claude_version_keeps_existing_review_path(self) -> None:
-        args = argparse.Namespace(
-            claude_allowed_tools=None,
-            claude_bin="claude",
-            fallback_model=None,
-            model=None,
-            stream_engine_output=False,
-            thinking=None,
-            tools=False,
-            web_search=False,
-        )
-        with mock.patch.object(
-                AUTOREVIEW, "ensure_claude_isolation_supported", return_value=(2, 1, 316),
-            ), mock.patch.object(
-                AUTOREVIEW, "resolve_command", return_value="/claude",
-            ), mock.patch.object(
-                AUTOREVIEW, "run_with_heartbeat",
-                return_value=subprocess.CompletedProcess([], 0, "{}", ""),
-            ) as runner:
-            self.assertEqual(AUTOREVIEW.run_claude(args, self.repo, "review input"), "{}")
-        self.assertEqual(runner.call_count, 1)
-        self.assertIn("--print", runner.call_args.args[0])
-
-    def test_safe_claude_version_stops_after_confirmed_missing_login(self) -> None:
-        args = argparse.Namespace(
-            claude_allowed_tools=None,
-            claude_bin="claude",
-            fallback_model=None,
-            model=None,
-            stream_engine_output=False,
-            thinking=None,
-            tools=False,
-            web_search=False,
-        )
-        status = subprocess.CompletedProcess(
-            [], 1, json.dumps({"loggedIn": False, "authMethod": "none"}), "",
-        )
-        with mock.patch.object(
-                AUTOREVIEW, "ensure_claude_isolation_supported", return_value=(2, 1, 317),
-            ), mock.patch.object(
-                AUTOREVIEW, "resolve_command", return_value="/claude",
-            ), mock.patch.object(
-                AUTOREVIEW, "run_with_heartbeat", return_value=status,
-            ) as runner, self.assertRaises(AUTOREVIEW.ReviewerUnavailable):
-            AUTOREVIEW.run_claude(args, self.repo, "review input")
-        self.assertEqual(runner.call_count, 1)
-        self.assertEqual(runner.call_args.args[0][1:], ["auth", "status", "--json"])
 
     def run_codex_attempts(
         self, failures: list[str], *, explicit: bool = False,

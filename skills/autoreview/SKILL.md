@@ -155,10 +155,6 @@ that refusal.
   `reviewer_unavailable` before prompt transmission. Probe error/timeout →
   subscription first. Explicit provider → no probe. `--codex-no-fallback`
   still detects a missing login but never selects the configured provider.
-- Claude Code 2.1.317+ runs `auth status`; a confirmed missing login →
-  `reviewer_unavailable` before prompt transmission. Older supported clients keep
-  the existing launch path because their status command can invalidate OAuth.
-  Probe error or timeout → attempt the configured Claude route.
 - Live auth failure → stop attempt fast. Retry pass once on operator's configured,
   validated named command-auth provider; print selected provider. No valid route → fail.
 - Subscription refuses the model for ChatGPT sign-in → same one-time retry, same model,

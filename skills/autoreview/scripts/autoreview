@@ -730,7 +730,6 @@ THINKING_LEVELS_BY_ENGINE = {
 }
 CLAUDE_SAFE_MODE_MIN_VERSION = (2, 1, 169)
 CLAUDE_FABLE_MIN_VERSION = (2, 1, 170)
-CLAUDE_AUTH_STATUS_SAFE_MIN_VERSION = (2, 1, 317)
 # Pi's reviewed-repo trust override first appears in the current
 # @earendil-works/pi-coding-agent 0.79.0 CLI line. Older legacy binaries can
 # ignore unknown flags, so the Pi engine must fail closed below this floor.
@@ -6639,9 +6638,7 @@ def parse_cli_version(text: str) -> tuple[int, int, int] | None:
     return tuple(int(part) for part in match.groups())
 
 
-def ensure_claude_isolation_supported(
-    args: argparse.Namespace, repo: Path,
-) -> tuple[int, int, int]:
+def ensure_claude_isolation_supported(args: argparse.Namespace, repo: Path) -> None:
     claude_bin = resolve_command(args.claude_bin, repo)
     engine_env = safe_engine_env(
         repo,
@@ -6676,7 +6673,6 @@ def ensure_claude_isolation_supported(
     if help_result.returncode != 0 or missing:
         detail = ", ".join(missing) if missing else "--help failed"
         raise SystemExit(f"claude engine requires Claude Code isolation flags missing from --help: {detail}")
-    return version
 
 
 def ensure_amp_isolation_supported(args: argparse.Namespace, repo: Path) -> str:
@@ -7113,33 +7109,21 @@ def codex_startup_auth_policy(
                 requires_openai_auth = provider.get("requires_openai_auth", False)
                 if not isinstance(requires_openai_auth, bool):
                     return None
-                managed_provider_owns_auth = not requires_openai_auth
+                env_key = provider.get("env_key")
+                if env_key is not None and not isinstance(env_key, str):
+                    return None
+                provider_environment_auth = bool(
+                    env_key and env.get(env_key, "").strip()
+                )
+                managed_provider_owns_auth = (
+                    not requires_openai_auth or provider_environment_auth
+                )
         return CodexStartupAuthPolicy(
             api_login_allowed,
             managed_provider_owns_auth,
         )
     except (json.JSONDecodeError, KeyError, TypeError):
         return None
-
-
-def claude_login_missing(repo: Path, claude_bin: str, cwd: Path) -> bool:
-    env = safe_engine_env(repo, [Path(claude_bin).parent], engine="claude")
-    result = run_auth_status_probe(
-        [claude_bin, "auth", "status", "--json"], cwd,
-        env=env, label="claude auth status",
-    )
-    if result is None:
-        return False
-    try:
-        status = json.loads(result.stdout)
-    except (json.JSONDecodeError, TypeError):
-        return False
-    return (
-        result.returncode == 1
-        and isinstance(status, dict)
-        and status.get("loggedIn") is False
-        and status.get("authMethod") == "none"
-    )
 
 
 def _bound_codex_display_tail(
@@ -7545,16 +7529,9 @@ def run_codex(args: argparse.Namespace, repo: Path, prompt: str) -> str:
 
 
 def run_claude(args: argparse.Namespace, repo: Path, prompt: str) -> str:
-    version = ensure_claude_isolation_supported(args, repo)
-    claude_bin = resolve_command(args.claude_bin, repo)
-    if ((version is None or version >= CLAUDE_AUTH_STATUS_SAFE_MIN_VERSION)
-            and claude_login_missing(repo, claude_bin, safe_temp_root(repo))):
-        raise ReviewerUnavailable(
-            "claude engine unavailable: auth status reported no login; "
-            "sign in to Claude Code, then retry"
-        )
+    ensure_claude_isolation_supported(args, repo)
     cmd = [
-        claude_bin,
+        resolve_command(args.claude_bin, repo),
         *claude_review_isolation_flags(),
         "--print",
         "--no-session-persistence",
