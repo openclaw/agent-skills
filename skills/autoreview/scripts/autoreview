@@ -1667,17 +1667,14 @@ def _terminate_windows_process_tree(proc: subprocess.Popen) -> bool:
         return False
     owned_root_created = creation_time(popen_handle)
     if owned_root_created is None:
-        return False
-    root_handle = kernel32.OpenProcess(0x00000001 | 0x00100000, False, proc.pid)
-    if not root_handle:
-        return False
-    if creation_time(root_handle) != owned_root_created:
-        kernel32.CloseHandle(root_handle)
+        if proc.poll() is None:
+            proc.kill()
         return False
     snapshot_started = system_time()
     snapshot = kernel32.CreateToolhelp32Snapshot(0x00000002, 0)
     if snapshot == wintypes.HANDLE(-1).value:
-        kernel32.CloseHandle(root_handle)
+        if proc.poll() is None:
+            proc.kill()
         return False
     children: dict[int, list[int]] = {}
     try:
@@ -1692,7 +1689,7 @@ def _terminate_windows_process_tree(proc: subprocess.Popen) -> bool:
     finally:
         kernel32.CloseHandle(snapshot)
     pending = [(proc.pid, owned_root_created)]
-    targets = [(proc.pid, root_handle)]
+    targets: list[tuple[int, int]] = []
     seen = {proc.pid}
     try:
         while pending:
@@ -1714,6 +1711,8 @@ def _terminate_windows_process_tree(proc: subprocess.Popen) -> bool:
                 pending.append((pid, child_created))
         for _pid, handle in reversed(targets):
             kernel32.TerminateProcess(handle, 1)
+        if proc.poll() is None:
+            proc.kill()
     finally:
         for _pid, handle in targets:
             kernel32.CloseHandle(handle)
