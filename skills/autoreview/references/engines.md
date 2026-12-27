@@ -187,10 +187,12 @@ Profile settings remain ignored. Force configured route before subscription atte
 | Amp             | `AMP_API_KEY` for a plugin-free account; local POSIX execution, no custom endpoint or cloud/orb agent |
 | Pi              | CLI 0.79.0+; configured model; no tools or project resources                                          |
 
-Before a Claude review starts, AutoReview runs the CLI's bounded `auth status`
-check in the same filtered environment. A confirmed missing login reports
-`reviewer_unavailable` before prompt transmission. A failed, unsupported or
-timed-out status check leaves authentication unknown and starts the selected route.
+Before a Claude review starts on Claude Code 2.1.317+, AutoReview runs the CLI's
+bounded `auth status` check in the same filtered environment. A confirmed missing
+login reports `reviewer_unavailable` before prompt transmission. Older supported
+clients keep the existing launch path because their status command can invalidate
+OAuth. A failed or timed-out status check leaves authentication unknown and starts
+the selected route.
 
 - `--engine kimi`: recognized, refused for reviews + `--dry-run` before any Kimi
   process, configuration read, or authentication setup.
