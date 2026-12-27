@@ -1603,6 +1603,8 @@ def _resolve_windows_taskkill() -> str | None:
 
 
 def _terminate_windows_process_tree(root_pid: int) -> None:
+    if sys.platform != "win32":
+        return
     import ctypes
     from ctypes import wintypes
 
