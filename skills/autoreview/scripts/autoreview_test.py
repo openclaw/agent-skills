@@ -2949,9 +2949,10 @@ class AutoreviewAuthFallbackTests(unittest.TestCase):
             with self.subTest(key=key), mock.patch.dict(os.environ, {
                 **{item: "" for item in keys}, key: "synthetic-credential",
             }):
-                self.assertTrue(AUTOREVIEW.codex_environment_auth_present(
-                    self.repo, "/codex",
-                ))
+                self.assertEqual(
+                    AUTOREVIEW.codex_environment_auth_present(self.repo, "/codex"),
+                    key == "CODEX_API_KEY",
+                )
 
     def test_claude_login_probe_reports_only_confirmed_missing_login(self) -> None:
         for returncode, payload, expected in (

@@ -4213,7 +4213,7 @@ ready.with_suffix(".tmp").write_text(str(os.getpid()))
 ready.with_suffix(".tmp").replace(ready)
 time.sleep(60)
 ''')
-            # Empty homes and an inert CLI keep this process test offline.
+            # Empty homes and an inert CLI keep this process test offline and unauthenticated.
             env = {"PATH": os.environ.get("PATH", os.defpath), "HOME": str(root),
                    "USERPROFILE": str(root), "CODEX_HOME": str(root),
                    "CODEX_API_KEY": "synthetic-test-credential",

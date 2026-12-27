@@ -6935,9 +6935,7 @@ def codex_environment_auth_present(
     ), None)
     if forced_login_method == "chatgpt":
         return False
-    return any(env.get(key, "").strip() for key in (
-        "AZURE_OPENAI_API_KEY", "CODEX_API_KEY", "OPENAI_API_KEY",
-    ))
+    return bool(env.get("CODEX_API_KEY", "").strip())
 
 
 def claude_login_missing(repo: Path, claude_bin: str, cwd: Path) -> bool:
