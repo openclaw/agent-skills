@@ -1785,6 +1785,8 @@ def emit_heartbeat(
 
 
 class ReviewerUnavailable(SystemExit):
+    """A launched reviewer failed before returning a valid report."""
+
     def __init__(self, message: str, *, reason: str = "engine_failed",
                  result: subprocess.CompletedProcess[str] | None = None) -> None:
         super().__init__(message)
@@ -6869,6 +6871,30 @@ def load_codex_auth_fallback_route(
     return provider, route
 
 
+AUTH_STATUS_TIMEOUT_SECONDS = 10
+
+
+def run_auth_status_probe(
+    command: list[str],
+    cwd: Path,
+    *,
+    env: dict[str, str],
+    label: str,
+) -> subprocess.CompletedProcess[str] | None:
+    try:
+        return run_with_heartbeat(
+            command,
+            cwd,
+            input_text="",
+            label=label,
+            heartbeat_seconds=AUTH_STATUS_TIMEOUT_SECONDS,
+            max_runtime_seconds=AUTH_STATUS_TIMEOUT_SECONDS,
+            env=env,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return None
+
+
 def codex_subscription_login_missing(
     repo: Path,
     codex_bin: str,
@@ -6878,20 +6904,18 @@ def codex_subscription_login_missing(
 ) -> bool:
     if env is None:
         env = safe_engine_env(repo, [Path(codex_bin).parent], engine="codex")
-    try:
-        result = subprocess.run(
-            [codex_bin, "login", "status"], cwd=cwd, env=env,
-            stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-            text=True, encoding=SUBPROCESS_TEXT_ENCODING, errors=SUBPROCESS_TEXT_ERRORS,
-            timeout=10, check=False,
-        )
-    except (OSError, subprocess.SubprocessError):
+    result = run_auth_status_probe(
+        [codex_bin, "login", "status"], cwd,
+        env=env, label="codex login status",
+    )
+    if result is None:
         return False
     output = [
         line.strip().lower()
         for line in (result.stdout + "\n" + result.stderr).splitlines()
         if line.strip()
     ]
+    # Exit 1 is the logged-out status; nonempty errors remain unknown.
     return result.returncode == 1 and output == ["not logged in"]
 
 
@@ -6900,9 +6924,17 @@ def codex_environment_auth_present(
     codex_bin: str,
     *,
     env: dict[str, str] | None = None,
+    auth_flags: Sequence[str] = (),
 ) -> bool:
     if env is None:
         env = safe_engine_env(repo, [Path(codex_bin).parent], engine="codex")
+    forced_login_method = next((
+        value.strip().strip("\"'")
+        for key, separator, value in (flag.partition("=") for flag in auth_flags)
+        if separator and key.strip() == "forced_login_method"
+    ), None)
+    if forced_login_method == "chatgpt":
+        return False
     return any(env.get(key, "").strip() for key in (
         "AZURE_OPENAI_API_KEY", "CODEX_API_KEY", "OPENAI_API_KEY",
     ))
@@ -6910,14 +6942,11 @@ def codex_environment_auth_present(
 
 def claude_login_missing(repo: Path, claude_bin: str, cwd: Path) -> bool:
     env = safe_engine_env(repo, [Path(claude_bin).parent], engine="claude")
-    try:
-        result = subprocess.run(
-            [claude_bin, "auth", "status", "--json"], cwd=cwd, env=env,
-            stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-            text=True, encoding=SUBPROCESS_TEXT_ENCODING, errors=SUBPROCESS_TEXT_ERRORS,
-            timeout=10, check=False,
-        )
-    except (OSError, subprocess.SubprocessError):
+    result = run_auth_status_probe(
+        [claude_bin, "auth", "status", "--json"], cwd,
+        env=env, label="claude auth status",
+    )
+    if result is None:
         return False
     try:
         status = json.loads(result.stdout)
@@ -7194,7 +7223,7 @@ def run_codex(args: argparse.Namespace, repo: Path, prompt: str) -> str:
                             file=sys.stderr, flush=True,
                         )
                     elif not codex_environment_auth_present(
-                        repo, codex_bin, env=subscription_env,
+                        repo, codex_bin, env=subscription_env, auth_flags=route.flags,
                     ):
                         raise ReviewerUnavailable(
                             "codex engine unavailable: login status reported no login and no "

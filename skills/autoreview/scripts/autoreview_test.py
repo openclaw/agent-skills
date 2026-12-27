@@ -2862,7 +2862,7 @@ class AutoreviewAuthFallbackTests(unittest.TestCase):
             (2, "", "", False),
         ):
             with self.subTest(returncode=returncode, stdout=stdout, stderr=stderr), \
-                    mock.patch.object(AUTOREVIEW.subprocess, "run", return_value=subprocess.CompletedProcess(
+                    mock.patch.object(AUTOREVIEW, "run_with_heartbeat", return_value=subprocess.CompletedProcess(
                         [], returncode, stdout, stderr,
                     )) as probe, contextlib.redirect_stdout(io.StringIO()) as out, \
                     contextlib.redirect_stderr(io.StringIO()) as err:
@@ -2870,16 +2870,13 @@ class AutoreviewAuthFallbackTests(unittest.TestCase):
                     AUTOREVIEW.codex_subscription_login_missing(self.repo, "/codex", self.root), expected,
                 )
                 self.assertEqual(out.getvalue() + err.getvalue(), "")
-                self.assertEqual(probe.call_args.args, (["/codex", "login", "status"],))
+                self.assertEqual(probe.call_args.args, (["/codex", "login", "status"], self.root))
                 kwargs = probe.call_args.kwargs
-                self.assertEqual(kwargs["cwd"], self.root)
                 self.assertEqual(
                     kwargs["env"], AUTOREVIEW.safe_engine_env(self.repo, [Path("/codex").parent], engine="codex"),
                 )
-                self.assertEqual(kwargs["timeout"], 10)
-                self.assertEqual(kwargs["stdin"], subprocess.DEVNULL)
-                self.assertEqual(kwargs["stdout"], subprocess.PIPE)
-                self.assertEqual(kwargs["stderr"], subprocess.PIPE)
+                self.assertEqual(kwargs["input_text"], "")
+                self.assertEqual(kwargs["max_runtime_seconds"], 10)
 
     def test_login_probe_drops_checkout_path_and_startup_hooks(self) -> None:
         checkout_bin = self.repo / "bin"
@@ -2891,7 +2888,7 @@ class AutoreviewAuthFallbackTests(unittest.TestCase):
             "PATH": os.pathsep.join((str(checkout_bin), os.environ.get("PATH", ""))),
             "NODE_OPTIONS": f"--require {hook}",
             "OPENAI_API_KEY": "operator-key",
-        }), mock.patch.object(AUTOREVIEW.subprocess, "run", return_value=subprocess.CompletedProcess(
+        }), mock.patch.object(AUTOREVIEW, "run_with_heartbeat", return_value=subprocess.CompletedProcess(
             [], 0, "Logged in using ChatGPT\n", "",
         )) as probe:
             self.assertFalse(AUTOREVIEW.codex_subscription_login_missing(
@@ -2907,15 +2904,40 @@ class AutoreviewAuthFallbackTests(unittest.TestCase):
         self.assertEqual(env["OPENAI_API_KEY"], "operator-key")
 
     def test_login_probe_errors_and_timeout_are_unknown(self) -> None:
-        for error in (OSError("PRIVATE_SENTINEL"), subprocess.TimeoutExpired(
-            ["/codex", "login", "status"], 10, output="Not logged in PRIVATE_SENTINEL",
-        )):
-            with self.subTest(error=type(error).__name__), \
-                    mock.patch.object(AUTOREVIEW.subprocess, "run", side_effect=error), \
+        for result in (
+            OSError("PRIVATE_SENTINEL"),
+            AUTOREVIEW.TimedOutEngineProcess(
+                ["/codex", "login", "status"], 124, "Not logged in PRIVATE_SENTINEL", "",
+            ),
+        ):
+            with self.subTest(result=type(result).__name__), \
+                    mock.patch.object(
+                        AUTOREVIEW, "run_with_heartbeat",
+                        side_effect=result if isinstance(result, OSError) else None,
+                        return_value=None if isinstance(result, OSError) else result,
+                    ), \
                     contextlib.redirect_stdout(io.StringIO()) as out, \
                     contextlib.redirect_stderr(io.StringIO()) as err:
                 self.assertFalse(AUTOREVIEW.codex_subscription_login_missing(self.repo, "/codex", self.root))
                 self.assertEqual(out.getvalue() + err.getvalue(), "")
+
+    def test_login_probe_deadline_cleans_up_a_launcher_process_tree(self) -> None:
+        child = "import time; time.sleep(60)"
+        launcher = (
+            "import subprocess,sys,time; "
+            f"subprocess.Popen([sys.executable, '-c', {child!r}]); "
+            "time.sleep(60)"
+        )
+        started = time.monotonic()
+        with mock.patch.object(AUTOREVIEW, "AUTH_STATUS_TIMEOUT_SECONDS", 0.1):
+            result = AUTOREVIEW.run_auth_status_probe(
+                [sys.executable, "-c", launcher], self.root,
+                env=AUTOREVIEW.safe_engine_env(self.repo, [Path(sys.executable).parent], engine="codex"),
+                label="codex login status",
+            )
+        self.assertIsInstance(result, AUTOREVIEW.TimedOutEngineProcess)
+        self.assertLess(time.monotonic() - started, 5)
+        self.assertFalse(AUTOREVIEW._OWNED_PROCESSES)
 
     def test_codex_environment_auth_presence_uses_filtered_environment(self) -> None:
         keys = ("AZURE_OPENAI_API_KEY", "CODEX_API_KEY", "OPENAI_API_KEY")
@@ -2943,7 +2965,7 @@ class AutoreviewAuthFallbackTests(unittest.TestCase):
         ):
             stdout = json.dumps(payload) if payload is not None else "{"
             with self.subTest(returncode=returncode, payload=payload), \
-                    mock.patch.object(AUTOREVIEW.subprocess, "run", return_value=subprocess.CompletedProcess(
+                    mock.patch.object(AUTOREVIEW, "run_with_heartbeat", return_value=subprocess.CompletedProcess(
                         [], returncode, stdout, "PRIVATE_SENTINEL",
                     )) as probe, contextlib.redirect_stdout(io.StringIO()) as out, \
                     contextlib.redirect_stderr(io.StringIO()) as err:
@@ -2954,29 +2976,64 @@ class AutoreviewAuthFallbackTests(unittest.TestCase):
                 self.assertEqual(out.getvalue() + err.getvalue(), "")
                 self.assertEqual(
                     probe.call_args.args,
-                    (["/claude", "auth", "status", "--json"],),
+                    (["/claude", "auth", "status", "--json"], self.root),
                 )
                 kwargs = probe.call_args.kwargs
-                self.assertEqual(kwargs["cwd"], self.root)
                 self.assertEqual(
                     kwargs["env"],
                     AUTOREVIEW.safe_engine_env(
                         self.repo, [Path("/claude").parent], engine="claude",
                     ),
                 )
-                self.assertEqual(kwargs["timeout"], 10)
-                self.assertEqual(kwargs["stdin"], subprocess.DEVNULL)
+                self.assertEqual(kwargs["input_text"], "")
+                self.assertEqual(kwargs["max_runtime_seconds"], 10)
 
     def test_claude_login_probe_errors_and_timeout_are_unknown(self) -> None:
-        for error in (
+        for result in (
             OSError("PRIVATE_SENTINEL"),
-            subprocess.TimeoutExpired(["/claude", "auth", "status", "--json"], 10),
+            AUTOREVIEW.TimedOutEngineProcess(
+                ["/claude", "auth", "status", "--json"], 124, "", "",
+            ),
         ):
-            with self.subTest(error=type(error).__name__), \
-                    mock.patch.object(AUTOREVIEW.subprocess, "run", side_effect=error):
+            with self.subTest(result=type(result).__name__), \
+                    mock.patch.object(
+                        AUTOREVIEW, "run_with_heartbeat",
+                        side_effect=result if isinstance(result, OSError) else None,
+                        return_value=None if isinstance(result, OSError) else result,
+                    ):
                 self.assertFalse(AUTOREVIEW.claude_login_missing(
                     self.repo, "/claude", self.root,
                 ))
+
+    def test_claude_credential_status_launches_review(self) -> None:
+        args = argparse.Namespace(
+            claude_allowed_tools=None,
+            claude_bin="claude",
+            fallback_model=None,
+            model=None,
+            stream_engine_output=False,
+            thinking=None,
+            tools=False,
+            web_search=False,
+        )
+        launches = []
+
+        def run(command, cwd, **kwargs):
+            if command[1:] == ["auth", "status", "--json"]:
+                return subprocess.CompletedProcess(
+                    command, 0,
+                    json.dumps({"loggedIn": True, "authMethod": "api_key"}), "",
+                )
+            launches.append((command, cwd, kwargs))
+            return subprocess.CompletedProcess(command, 0, "{}", "")
+
+        with mock.patch.object(AUTOREVIEW, "ensure_claude_isolation_supported"), \
+                mock.patch.object(AUTOREVIEW, "resolve_command", return_value="/claude"), \
+                mock.patch.object(AUTOREVIEW, "run_with_heartbeat", side_effect=run):
+            self.assertEqual(AUTOREVIEW.run_claude(args, self.repo, "review input"), "{}")
+        self.assertEqual(len(launches), 1)
+        self.assertIn("--print", launches[0][0])
+        self.assertEqual(launches[0][2]["input_text"], "review input")
 
     def run_codex_attempts(
         self, failures: list[str], *, explicit: bool = False,
@@ -2984,13 +3041,20 @@ class AutoreviewAuthFallbackTests(unittest.TestCase):
         credential_store: str = "file", inspect_attempt=None,
         no_fallback: bool = False, fallback_model: str | None = None,
         failure_stdout: bool = False, environment_auth: bool = False,
-        file_auth_error: bool = False,
+        file_auth_error: bool = False, forced_login_method: str | None = None,
+        login_probe_timeout: bool = False,
     ):
         if configured:
             self.configure_provider()
             config_path = self.home / "config.toml"
             config_path.write_text(
-                f'cli_auth_credentials_store = "{credential_store}"\n' + config_path.read_text(),
+                f'cli_auth_credentials_store = "{credential_store}"\n'
+                + (f'forced_login_method = "{forced_login_method}"\n' if forced_login_method else "")
+                + config_path.read_text(),
+            )
+        elif forced_login_method:
+            (self.home / "config.toml").write_text(
+                f'forced_login_method = "{forced_login_method}"\n',
             )
         with mock.patch.object(sys, "argv", [
             "autoreview", "--no-web-search", "--engine-timeout-seconds", "900",
@@ -3005,6 +3069,9 @@ class AutoreviewAuthFallbackTests(unittest.TestCase):
         temporary_paths = []
 
         def run(command, _cwd, **kwargs):
+            if command[1:] == ["login", "status"]:
+                self.assertTrue(login_probe_timeout)
+                return AUTOREVIEW.TimedOutEngineProcess(command, 124, "", "")
             commands.append(command)
             temporary_paths.extend((
                 _cwd, Path(kwargs["env"]["HOME"]).parent,
@@ -3029,15 +3096,31 @@ class AutoreviewAuthFallbackTests(unittest.TestCase):
             return subprocess.CompletedProcess(command, 0, "", "")
 
         stderr = io.StringIO()
-        with mock.patch.object(AUTOREVIEW, "resolve_command", return_value=sys.executable), \
+        credential_keys = ("AZURE_OPENAI_API_KEY", "CODEX_API_KEY", "OPENAI_API_KEY")
+        credentials = {key: "" for key in credential_keys}
+        if environment_auth:
+            credentials["CODEX_API_KEY"] = "synthetic-credential"
+        auth_stage = (
+            mock.patch.object(
+                AUTOREVIEW, "prepare_codex_runtime_auth",
+                side_effect=OSError("symlink unavailable"),
+            )
+            if file_auth_error else contextlib.nullcontext()
+        )
+        login_stage = (
+            mock.patch.object(
+                AUTOREVIEW, "codex_subscription_login_missing",
+                wraps=AUTOREVIEW.codex_subscription_login_missing,
+            )
+            if login_probe_timeout else mock.patch.object(
+                AUTOREVIEW, "codex_subscription_login_missing", return_value=login_missing,
+            )
+        )
+        with mock.patch.dict(os.environ, credentials), \
+                mock.patch.object(AUTOREVIEW, "resolve_command", return_value=sys.executable), \
                 mock.patch.object(AUTOREVIEW, "ensure_codex_isolation_supported"), \
-                mock.patch.object(AUTOREVIEW, "codex_subscription_login_missing", return_value=login_missing) as probe, \
-                mock.patch.object(AUTOREVIEW, "codex_environment_auth_present", return_value=environment_auth), \
-                mock.patch.object(
-                    AUTOREVIEW, "prepare_codex_runtime_auth",
-                    side_effect=OSError("symlink unavailable") if file_auth_error else None,
-                    return_value=False,
-                ), \
+                login_stage as probe, \
+                auth_stage, \
                 mock.patch.object(AUTOREVIEW, "load_codex_auth_fallback_route", wraps=AUTOREVIEW.load_codex_auth_fallback_route) as discover, \
                 mock.patch.object(AUTOREVIEW, "run_with_heartbeat", side_effect=run), \
                 contextlib.redirect_stderr(stderr):
@@ -3208,6 +3291,15 @@ class AutoreviewAuthFallbackTests(unittest.TestCase):
         self.assertNotIn('model_provider="review_api"', commands[0])
         self.assertEqual(notice, "")
 
+    def test_login_probe_timeout_keeps_subscription_first(self) -> None:
+        commands, notice, output = self.run_codex_attempts(
+            [], configured=False, login_probe_timeout=True,
+        )
+        self.assertEqual(output, "clean")
+        self.assertEqual(len(commands), 1)
+        self.assertNotIn('model_provider="review_api"', commands[0])
+        self.assertEqual(notice, "")
+
     def test_no_configured_provider_with_unknown_login_starts_subscription(self) -> None:
         commands, notice, output = self.run_codex_attempts([], configured=False)
         self.assertEqual(output, "clean")
@@ -3229,6 +3321,16 @@ class AutoreviewAuthFallbackTests(unittest.TestCase):
         self.assertEqual(len(commands), 1)
         self.assertNotIn('model_provider="review_api"', commands[0])
         self.assertEqual(notice, "")
+
+    def test_forced_login_method_applies_to_environment_credentials(self) -> None:
+        for method, expected_attempts in (("chatgpt", 0), ("api", 1)):
+            with self.subTest(method=method):
+                commands, notice, _output = self.run_codex_attempts(
+                    [], configured=False, login_missing=True, environment_auth=True,
+                    forced_login_method=method,
+                )
+                self.assertEqual(len(commands), expected_attempts)
+                self.assertEqual(notice, "")
 
     def test_fallback_retries_same_pass_once_and_prints_one_line(self) -> None:
         commands, notice, output = self.run_codex_attempts(["401 Unauthorized PRIVATE_SENTINEL"])
