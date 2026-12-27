@@ -6635,10 +6635,17 @@ time.sleep(60)
         verify = self.helper["_windows_verified_descendants"]
         children = {100: [200, 400], 200: [300]}
         current = {200: 100, 300: 200, 400: 100}
-        opened = {200, 300, 400}
-        self.assertEqual(verify(children, current, opened, 100), opened)
+        created = {200: 201, 300: 202, 400: 203}
+        self.assertEqual(verify(children, current, created, 100, 200), set(created))
         self.assertEqual(
-            verify(children, {200: 999, 300: 200, 400: 100}, opened, 100),
+            verify(children, current, {200: 199, 300: 202, 400: 203}, 100, 200),
+            {400},
+        )
+        self.assertEqual(
+            verify(
+                children, {200: 999, 300: 200, 400: 100},
+                created, 100, 200,
+            ),
             {400},
         )
 

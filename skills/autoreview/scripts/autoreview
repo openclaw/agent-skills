@@ -1589,16 +1589,21 @@ def terminate_owned_processes() -> None:
 
 def _windows_verified_descendants(
     children: dict[int, list[int]], current_parents: dict[int, int],
-    opened: set[int], root_pid: int,
+    created: dict[int, int], root_pid: int, root_created: int,
 ) -> set[int]:
     verified: set[int] = set()
+    verified_created = {root_pid: root_created}
     pending = [root_pid]
     while pending:
         parent_pid = pending.pop()
         for pid in children.get(parent_pid, ()):
-            if pid not in opened or current_parents.get(pid) != parent_pid:
+            child_created = created.get(pid)
+            if child_created is None or current_parents.get(pid) != parent_pid:
+                continue
+            if child_created <= verified_created[parent_pid]:
                 continue
             verified.add(pid)
+            verified_created[pid] = child_created
             pending.append(pid)
     return verified
 
@@ -1623,6 +1628,12 @@ def _terminate_windows_process_tree(proc: subprocess.Popen) -> bool:
             ("szExeFile", wintypes.WCHAR * 260),
         ]
 
+    class FileTime(ctypes.Structure):
+        _fields_ = [
+            ("dwLowDateTime", wintypes.DWORD),
+            ("dwHighDateTime", wintypes.DWORD),
+        ]
+
     kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
     kernel32.CreateToolhelp32Snapshot.argtypes = [wintypes.DWORD, wintypes.DWORD]
     kernel32.CreateToolhelp32Snapshot.restype = wintypes.HANDLE
@@ -1632,10 +1643,33 @@ def _terminate_windows_process_tree(proc: subprocess.Popen) -> bool:
     kernel32.Process32NextW.restype = wintypes.BOOL
     kernel32.OpenProcess.argtypes = [wintypes.DWORD, wintypes.BOOL, wintypes.DWORD]
     kernel32.OpenProcess.restype = wintypes.HANDLE
+    kernel32.GetProcessTimes.argtypes = [
+        wintypes.HANDLE,
+        ctypes.POINTER(FileTime),
+        ctypes.POINTER(FileTime),
+        ctypes.POINTER(FileTime),
+        ctypes.POINTER(FileTime),
+    ]
+    kernel32.GetProcessTimes.restype = wintypes.BOOL
     kernel32.TerminateProcess.argtypes = [wintypes.HANDLE, wintypes.UINT]
     kernel32.TerminateProcess.restype = wintypes.BOOL
     kernel32.CloseHandle.argtypes = [wintypes.HANDLE]
     kernel32.CloseHandle.restype = wintypes.BOOL
+
+    def creation_time(handle: int) -> int | None:
+        created = FileTime()
+        exited = FileTime()
+        kernel = FileTime()
+        user = FileTime()
+        if not kernel32.GetProcessTimes(
+            handle,
+            ctypes.byref(created),
+            ctypes.byref(exited),
+            ctypes.byref(kernel),
+            ctypes.byref(user),
+        ):
+            return None
+        return (int(created.dwHighDateTime) << 32) | int(created.dwLowDateTime)
 
     def snapshot_parents() -> dict[int, int] | None:
         snapshot = kernel32.CreateToolhelp32Snapshot(0x00000002, 0)
@@ -1656,6 +1690,11 @@ def _terminate_windows_process_tree(proc: subprocess.Popen) -> bool:
     popen_handle = getattr(proc, "_handle", None)
     if popen_handle is None:
         return False
+    root_created = creation_time(int(popen_handle))
+    if root_created is None:
+        if proc.poll() is None:
+            proc.kill()
+        return False
     initial_parents = snapshot_parents()
     if initial_parents is None:
         if proc.poll() is None:
@@ -1666,6 +1705,7 @@ def _terminate_windows_process_tree(proc: subprocess.Popen) -> bool:
         children.setdefault(parent_pid, []).append(pid)
     pending = [proc.pid]
     targets: list[tuple[int, int]] = []
+    created: dict[int, int] = {}
     seen = {proc.pid}
     try:
         while pending:
@@ -1674,15 +1714,20 @@ def _terminate_windows_process_tree(proc: subprocess.Popen) -> bool:
                 if pid in seen:
                     continue
                 seen.add(pid)
-                handle = kernel32.OpenProcess(0x00000001, False, pid)
+                handle = kernel32.OpenProcess(0x00000001 | 0x00100000, False, pid)
                 if not handle:
                     continue
+                child_created = creation_time(handle)
+                if child_created is None:
+                    kernel32.CloseHandle(handle)
+                    continue
                 targets.append((pid, handle))
+                created[pid] = child_created
                 pending.append(pid)
         current_parents = snapshot_parents()
         verified = _windows_verified_descendants(
             children, current_parents or {},
-            {pid for pid, _handle in targets}, proc.pid,
+            created, proc.pid, root_created,
         )
         for pid, handle in reversed(targets):
             if pid in verified:
