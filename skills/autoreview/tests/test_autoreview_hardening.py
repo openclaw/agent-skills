@@ -8730,7 +8730,7 @@ os.execv(target, [str(target), *sys.argv[1:]])
             self.assertFalse(invocations.exists())
 
     @unittest.skipIf(os.name == "nt", "the fake executable is POSIX-only")
-    def test_codex_probe_matches_run_environment_without_mutating_auth(self) -> None:
+    def test_codex_probe_uses_source_auth_policy_and_run_isolation(self) -> None:
         with tempfile.TemporaryDirectory() as tempdir:
             root = Path(tempdir)
             repo = init_repo(root)
@@ -8848,11 +8848,20 @@ os.execv(target, [str(target), *sys.argv[1:]])
                 normalized["PATH"] = str(selected["PATH"])
                 return normalized
 
-            for invocation in [*probe_invocations, *run_invocations]:
+            isolated_invocations = [
+                *probe_invocations,
+                *run_invocations[:len(probe_invocations)],
+                run_invocations[-1],
+            ]
+            for invocation in isolated_invocations:
                 self.assertEqual(
                     normalized_runtime_env(probe_invocations[0]),
                     normalized_runtime_env(invocation),
                 )
+            login_env = run_invocations[-2]["env"]
+            self.assertIsInstance(login_env, dict)
+            self.assertEqual(login_env["CODEX_HOME"], str(source_home))
+            self.assertIsNone(login_env["XDG_CACHE_HOME"])
 
     @unittest.skipIf(os.name == "nt", "the fake executable is POSIX-only")
     def test_dry_run_flag_exits_zero_when_bundle_and_engine_resolve(self) -> None:

@@ -6887,9 +6887,12 @@ def codex_subscription_login_missing(
         )
     except (OSError, subprocess.SubprocessError):
         return False
-    output = (result.stdout + "\n" + result.stderr).strip().lower()
-    # Exit 1 is the logged-out status; nonempty errors remain unknown.
-    return "not logged in" in output or (result.returncode == 1 and not output)
+    output = [
+        line.strip().lower()
+        for line in (result.stdout + "\n" + result.stderr).splitlines()
+        if line.strip()
+    ]
+    return result.returncode == 1 and output == ["not logged in"]
 
 
 def codex_environment_auth_present(
@@ -6921,7 +6924,8 @@ def claude_login_missing(repo: Path, claude_bin: str, cwd: Path) -> bool:
     except (json.JSONDecodeError, TypeError):
         return False
     return (
-        isinstance(status, dict)
+        result.returncode == 1
+        and isinstance(status, dict)
         and status.get("loggedIn") is False
         and status.get("authMethod") == "none"
     )
@@ -7175,16 +7179,9 @@ def run_codex(args: argparse.Namespace, repo: Path, prompt: str) -> str:
                 if allow_fallback and not command_auth else None
             )
             codex_bin = resolve_command(args.codex_bin, repo)
-            file_auth_linked = (
-                not command_auth
-                and prepare_codex_runtime_auth(repo, runtime_codex_home)
-            )
             if not command_auth:
-                subscription_env = codex_runtime_env(
-                    repo,
-                    runtime_root,
-                    codex_bin,
-                    file_auth_linked=file_auth_linked,
+                subscription_env = safe_engine_env(
+                    repo, [Path(codex_bin).parent], engine="codex",
                 )
                 if codex_subscription_login_missing(
                     repo, codex_bin, temp_root, env=subscription_env,
@@ -7201,10 +7198,15 @@ def run_codex(args: argparse.Namespace, repo: Path, prompt: str) -> str:
                     ):
                         raise ReviewerUnavailable(
                             "codex engine unavailable: login status reported no login and no "
-                            "configured provider or credential environment is available"
+                            "configured provider or credential environment is available; "
+                            "sign in to Codex or configure an approved provider, then retry"
                         )
             auth_config = prepare_codex_inference_config(route, runtime_root)
             auth_config = stage_codex_auth_helper(repo, runtime_root, auth_config)
+            file_auth_linked = (
+                not command_auth
+                and prepare_codex_runtime_auth(repo, runtime_codex_home)
+            )
             attempts = list(enumerate(models))
             while attempts:
                 index, model = attempts.pop(0)
@@ -7336,7 +7338,8 @@ def run_claude(args: argparse.Namespace, repo: Path, prompt: str) -> str:
     claude_bin = resolve_command(args.claude_bin, repo)
     if claude_login_missing(repo, claude_bin, safe_temp_root(repo)):
         raise ReviewerUnavailable(
-            "claude engine unavailable: auth status reported no login"
+            "claude engine unavailable: auth status reported no login; "
+            "sign in to Claude Code, then retry"
         )
     cmd = [
         claude_bin,

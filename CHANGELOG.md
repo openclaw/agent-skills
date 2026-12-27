@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Report a confirmed missing Codex or Claude login before starting the reviewer
+  process or sending the review prompt. Keep explicit providers, credential
+  environments and uncertain login checks on their existing routes.
+
 - Give Dependabot a seven-day cooldown for routine Python and Actions updates. Use one Pillow pin for validation and installed-source checks.
 
 ## 0.12.0 - 2026-12-22
@@ -38,9 +42,6 @@
 - Accept UTF-8 skill files with a leading byte order mark and report invalid encoding without skipping later files. Thanks @dcaayushd and @gee-46. (#436, #437, #451)
 - Keep the test runner working when the macOS temporary directory is a symlink. Thanks @JYunth. (#440)
 - Update validation and release tooling to Node.js 26.15.1 and check all push CI results before publishing source archives. (#453, #461)
-- Report a confirmed missing Codex or Claude login before starting the reviewer
-  process or sending the review prompt. Keep explicit providers, credential
-  environments and uncertain login checks on their existing routes.
 
 ## 0.9.1 - 2026-12-12
 

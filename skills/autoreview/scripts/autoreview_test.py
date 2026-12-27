@@ -2854,8 +2854,9 @@ class AutoreviewAuthFallbackTests(unittest.TestCase):
     def test_login_probe_uses_filtered_operator_environment_and_captures_output(self) -> None:
         for returncode, stdout, stderr, expected in (
             (1, "", "Not logged in\n", True),
-            (0, "Not logged in\n", "", True),
-            (1, "", "", True),
+            (0, "Not logged in\n", "", False),
+            (1, "", "", False),
+            (1, "", "Not logged in; retry later\n", False),
             (0, "", "Logged in using ChatGPT\n", False),
             (1, "", "Error loading configuration PRIVATE_SENTINEL", False),
             (2, "", "", False),
@@ -2933,7 +2934,7 @@ class AutoreviewAuthFallbackTests(unittest.TestCase):
     def test_claude_login_probe_reports_only_confirmed_missing_login(self) -> None:
         for returncode, payload, expected in (
             (1, {"loggedIn": False, "authMethod": "none"}, True),
-            (0, {"loggedIn": False, "authMethod": "none"}, True),
+            (0, {"loggedIn": False, "authMethod": "none"}, False),
             (0, {"loggedIn": False, "authMethod": "error"}, False),
             (0, {"loggedIn": True, "authMethod": "api_key"}, False),
             (1, {"loggedIn": False}, False),
@@ -2983,6 +2984,7 @@ class AutoreviewAuthFallbackTests(unittest.TestCase):
         credential_store: str = "file", inspect_attempt=None,
         no_fallback: bool = False, fallback_model: str | None = None,
         failure_stdout: bool = False, environment_auth: bool = False,
+        file_auth_error: bool = False,
     ):
         if configured:
             self.configure_provider()
@@ -3031,6 +3033,11 @@ class AutoreviewAuthFallbackTests(unittest.TestCase):
                 mock.patch.object(AUTOREVIEW, "ensure_codex_isolation_supported"), \
                 mock.patch.object(AUTOREVIEW, "codex_subscription_login_missing", return_value=login_missing) as probe, \
                 mock.patch.object(AUTOREVIEW, "codex_environment_auth_present", return_value=environment_auth), \
+                mock.patch.object(
+                    AUTOREVIEW, "prepare_codex_runtime_auth",
+                    side_effect=OSError("symlink unavailable") if file_auth_error else None,
+                    return_value=False,
+                ), \
                 mock.patch.object(AUTOREVIEW, "load_codex_auth_fallback_route", wraps=AUTOREVIEW.load_codex_auth_fallback_route) as discover, \
                 mock.patch.object(AUTOREVIEW, "run_with_heartbeat", side_effect=run), \
                 contextlib.redirect_stderr(stderr):
@@ -3046,6 +3053,15 @@ class AutoreviewAuthFallbackTests(unittest.TestCase):
         self.assertEqual(bool(temporary_paths), bool(commands))
         self.assertFalse(any(path.exists() for path in temporary_paths))
         return commands, stderr.getvalue(), output
+
+    def test_missing_login_selects_provider_before_file_auth_prerequisite(self) -> None:
+        commands, notice, output = self.run_codex_attempts(
+            [], login_missing=True, file_auth_error=True,
+        )
+        self.assertEqual(output, "clean")
+        self.assertEqual(len(commands), 1)
+        self.assertIn('model_provider="review_api"', commands[0])
+        self.assertIn("using configured provider review_api", notice)
 
     def test_no_fallback_missing_login_stops_before_review(self) -> None:
         commands, notice, _output = self.run_codex_attempts(
