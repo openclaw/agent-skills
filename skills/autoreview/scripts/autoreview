@@ -1481,6 +1481,16 @@ def safe_engine_env(
         "openclaw": ("OPENCLAW_HOME", "OPENCLAW_STATE_DIR", "OPENCLAW_CONFIG_PATH", "OPENCLAW_OAUTH_DIR"),
     }
     for key in engine_config_paths.get(engine or "", ()):
+        if key == "CODEX_HOME":
+            value = os.environ.get(key)
+            normalized = (
+                normalize_external_env_path_value(repo, key, value)
+                if value
+                else None
+            )
+            if normalized:
+                env[key] = normalized
+            continue
         value = os.environ.get(key)
         if value and external_env_path(repo, value):
             env[key] = value
@@ -7112,9 +7122,7 @@ def codex_startup_auth_policy(
                 env_key = provider.get("env_key")
                 if env_key is not None and not isinstance(env_key, str):
                     return None
-                provider_environment_auth = bool(
-                    env_key and env.get(env_key, "").strip()
-                )
+                provider_environment_auth = isinstance(env_key, str)
                 bearer_token = provider.get("experimental_bearer_token")
                 if bearer_token is not None and not isinstance(bearer_token, str):
                     return None

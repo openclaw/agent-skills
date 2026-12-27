@@ -13,6 +13,7 @@ import itertools
 import json
 import os
 import runpy
+import socket
 import stat
 import subprocess
 import sys
@@ -2957,25 +2958,34 @@ class AutoreviewAuthFallbackTests(unittest.TestCase):
         args.fallback_model = None
         args.codex_config = []
         review_commands = []
+        review_started_path = self.root / "review-started"
         real_probe = AUTOREVIEW.run_auth_status_probe
-        real_runner = AUTOREVIEW.run_with_heartbeat
 
         def probe(_command, cwd, **kwargs):
             return real_probe([sys.executable, "-c", launcher], cwd, **kwargs)
 
-        def run(command, cwd, **kwargs):
-            if command == [sys.executable, "-c", launcher]:
-                return real_runner(command, cwd, **kwargs)
+        def reviewer_command(
+            _args, _repo, _review_root, _runtime_root, _schema_path,
+            output_path, _model, **_kwargs,
+        ):
+            script = (
+                "import sys; from pathlib import Path; "
+                "Path(sys.argv[1]).write_text('started'); "
+                "Path(sys.argv[2]).write_text('clean')"
+            )
+            command = [
+                sys.executable, "-c", script,
+                str(review_started_path), str(output_path),
+            ]
             review_commands.append(command)
-            Path(command[command.index("--output-last-message") + 1]).write_text("clean")
-            return subprocess.CompletedProcess(command, 0, "", "")
+            return command
 
         started = time.monotonic()
         with mock.patch.object(AUTOREVIEW, "AUTH_STATUS_TIMEOUT_SECONDS", 0.5), \
                 mock.patch.object(AUTOREVIEW, "resolve_command", return_value=sys.executable), \
                 mock.patch.object(AUTOREVIEW, "ensure_codex_isolation_supported"), \
                 mock.patch.object(AUTOREVIEW, "run_auth_status_probe", side_effect=probe), \
-                mock.patch.object(AUTOREVIEW, "run_with_heartbeat", side_effect=run), \
+                mock.patch.object(AUTOREVIEW, "codex_command", side_effect=reviewer_command), \
                 concurrent.futures.ThreadPoolExecutor(max_workers=1) as executor:
             future = executor.submit(
                 AUTOREVIEW.run_codex, args, self.repo, "same review input",
@@ -2988,7 +2998,7 @@ class AutoreviewAuthFallbackTests(unittest.TestCase):
             result = future.result(timeout=5)
         self.assertEqual(result, "clean")
         self.assertEqual(len(review_commands), 1)
-        self.assertIn("exec", review_commands[0])
+        self.assertTrue(review_started_path.exists())
         self.assertLess(time.monotonic() - started, 5)
         self.assertFalse(AUTOREVIEW._OWNED_PROCESSES)
         time.sleep(1)
@@ -3143,22 +3153,25 @@ class AutoreviewAuthFallbackTests(unittest.TestCase):
                 self.repo, "/codex", env={"OPENAI_API_KEY": "synthetic-credential"},
             ))
 
-    def test_codex_managed_provider_environment_key_precedes_account_auth(self) -> None:
+    def test_codex_managed_provider_environment_key_preserves_native_auth(self) -> None:
+        provider = {
+            "requires_openai_auth": True,
+            "env_key": "OPENAI_API_KEY",
+        }
         payload = {"configRequirements": {"requirements": {
             "allowedLoginMethods": ["chatgpt"],
             "modelProvider": "gateway",
-            "modelProviders": {"gateway": {
-                "requires_openai_auth": True,
-                "env_key": "OPENAI_API_KEY",
-            }},
+            "modelProviders": {"gateway": provider},
         }}}
-        result = subprocess.CompletedProcess([], 0, json.dumps(payload), "")
-        for env, expected in (
-            ({"OPENAI_API_KEY": "synthetic-credential"}, True),
-            ({"OPENAI_API_KEY": ""}, False),
-            ({}, False),
+        for env_key, env, expected in (
+            ("OPENAI_API_KEY", {"OPENAI_API_KEY": "synthetic-credential"}, True),
+            ("OpenAI_API_KEY", {"OPENAI_API_KEY": "synthetic-credential"}, True),
+            ("OPENAI_API_KEY", {}, True),
+            (None, {}, False),
         ):
-            with self.subTest(env=env), mock.patch.object(
+            provider["env_key"] = env_key
+            result = subprocess.CompletedProcess([], 0, json.dumps(payload), "")
+            with self.subTest(env_key=env_key, env=env), mock.patch.object(
                 AUTOREVIEW, "run_auth_status_probe", return_value=result,
             ):
                 self.assertEqual(
@@ -3167,6 +3180,105 @@ class AutoreviewAuthFallbackTests(unittest.TestCase):
                     ),
                     expected,
                 )
+
+    def test_codex_probes_use_canonical_relative_operator_home(self) -> None:
+        operator_home = self.home
+        (operator_home / "auth.json").write_text('{"OPENAI_API_KEY":"synthetic"}')
+        with mock.patch.object(sys, "argv", [
+            "autoreview", "--no-web-search", "--engine-timeout-seconds", "900",
+        ]):
+            args = AUTOREVIEW.reviewer_args(AUTOREVIEW.parse_args())[0]
+        args.codex_config = []
+        environments = []
+
+        def login_missing(_repo, _codex_bin, _cwd, *, env=None):
+            environments.append(env)
+            return True
+
+        def environment_present(_repo, _codex_bin, *, env=None, auth_flags=()):
+            environments.append(env)
+            return False
+
+        with contextlib.chdir(self.repo), mock.patch.dict(
+            os.environ, {"CODEX_HOME": "../operator"}, clear=False,
+        ), mock.patch.object(
+            AUTOREVIEW, "resolve_command", return_value=sys.executable,
+        ), mock.patch.object(
+            AUTOREVIEW, "ensure_codex_isolation_supported",
+        ), mock.patch.object(
+            AUTOREVIEW, "load_codex_auth_fallback_route", return_value=None,
+        ), mock.patch.object(
+            AUTOREVIEW, "codex_subscription_login_missing", side_effect=login_missing,
+        ), mock.patch.object(
+            AUTOREVIEW, "codex_environment_auth_present", side_effect=environment_present,
+        ):
+            with self.assertRaises(AUTOREVIEW.ReviewerUnavailable):
+                AUTOREVIEW.run_codex(args, self.repo, "same review input")
+        self.assertEqual(len(environments), 2)
+        self.assertTrue(all(
+            environment["CODEX_HOME"] == str(operator_home)
+            for environment in environments
+        ))
+
+    @unittest.skipUnless(os.name == "nt", "native Windows environment lookup")
+    def test_windows_mixed_case_managed_provider_reaches_endpoint(self) -> None:
+        with socket.socket() as listener:
+            listener.bind(("127.0.0.1", 0))
+            listener.listen(1)
+            listener.settimeout(5)
+            port = listener.getsockname()[1]
+            provider = {
+                "requires_openai_auth": True,
+                "env_key": "OpenAI_API_KEY",
+            }
+            payload = {"configRequirements": {"requirements": {
+                "allowedLoginMethods": ["chatgpt"],
+                "modelProvider": "gateway",
+                "modelProviders": {"gateway": provider},
+            }}}
+            policy = subprocess.CompletedProcess([], 0, json.dumps(payload), "")
+            with mock.patch.object(sys, "argv", [
+                "autoreview", "--no-web-search", "--engine-timeout-seconds", "30",
+            ]):
+                args = AUTOREVIEW.reviewer_args(AUTOREVIEW.parse_args())[0]
+            args.codex_config = []
+
+            def reviewer_command(
+                _args, _repo, _review_root, _runtime_root, _schema_path,
+                output_path, _model, **_kwargs,
+            ):
+                script = (
+                    "import os,socket,sys; from pathlib import Path; "
+                    "assert os.environ['OpenAI_API_KEY'] == 'synthetic-credential'; "
+                    "connection = socket.create_connection(('127.0.0.1', int(sys.argv[1]))); "
+                    "connection.sendall(b'reviewer-started'); connection.close(); "
+                    "Path(sys.argv[2]).write_text('clean')"
+                )
+                return [sys.executable, "-c", script, str(port), str(output_path)]
+
+            with mock.patch.dict(
+                os.environ, {"OPENAI_API_KEY": "synthetic-credential"}, clear=False,
+            ), mock.patch.object(
+                AUTOREVIEW, "resolve_command", return_value=sys.executable,
+            ), mock.patch.object(
+                AUTOREVIEW, "ensure_codex_isolation_supported",
+            ), mock.patch.object(
+                AUTOREVIEW, "load_codex_auth_fallback_route", return_value=None,
+            ), mock.patch.object(
+                AUTOREVIEW, "codex_subscription_login_missing", return_value=True,
+            ), mock.patch.object(
+                AUTOREVIEW, "run_auth_status_probe", return_value=policy,
+            ), mock.patch.object(
+                AUTOREVIEW, "codex_command", side_effect=reviewer_command,
+            ):
+                self.assertEqual(
+                    AUTOREVIEW.run_codex(args, self.repo, "same review input"),
+                    "clean",
+                )
+            connection, _address = listener.accept()
+            with connection:
+                self.assertEqual(connection.recv(64), b"reviewer-started")
+            self.assertFalse((self.home / "auth.json").exists())
 
     def test_codex_managed_provider_bearer_precedes_account_auth(self) -> None:
         provider = {
