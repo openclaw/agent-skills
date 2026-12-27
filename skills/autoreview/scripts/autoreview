@@ -1587,24 +1587,13 @@ def terminate_owned_processes() -> None:
         _enforce_owned_process_group(proc, _OWNED_PROCESS_GRACE_SECONDS)
 
 
-def _resolve_windows_taskkill() -> str | None:
-    """Resolve taskkill.exe via an absolute path under %SystemRoot%\\System32.
-
-    Windows' executable search order checks the current working directory
-    before System32, and that CWD can be the untrusted reviewed checkout --
-    a repo-local taskkill.exe there would otherwise run during cleanup.
-    find_command's PATH-based resolution needs a repo handle to exclude the
-    checkout, which signal-handler cleanup paths do not have, so resolve
-    the trusted system binary directly instead.
-    """
-    system_root = os.environ.get("SystemRoot") or r"C:\Windows"
-    taskkill = Path(system_root) / "System32" / "taskkill.exe"
-    return str(taskkill) if taskkill.is_file() else None
+def _windows_child_creation_is_owned(parent_created: int, child_created: int) -> bool:
+    return child_created >= parent_created
 
 
-def _terminate_windows_process_tree(root_pid: int) -> None:
+def _terminate_windows_process_tree(proc: subprocess.Popen) -> bool:
     if sys.platform != "win32":
-        return
+        return False
     import ctypes
     from ctypes import wintypes
 
@@ -1622,6 +1611,12 @@ def _terminate_windows_process_tree(root_pid: int) -> None:
             ("szExeFile", wintypes.WCHAR * 260),
         ]
 
+    class FileTime(ctypes.Structure):
+        _fields_ = [
+            ("dwLowDateTime", wintypes.DWORD),
+            ("dwHighDateTime", wintypes.DWORD),
+        ]
+
     kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
     kernel32.CreateToolhelp32Snapshot.argtypes = [wintypes.DWORD, wintypes.DWORD]
     kernel32.CreateToolhelp32Snapshot.restype = wintypes.HANDLE
@@ -1631,13 +1626,49 @@ def _terminate_windows_process_tree(root_pid: int) -> None:
     kernel32.Process32NextW.restype = wintypes.BOOL
     kernel32.OpenProcess.argtypes = [wintypes.DWORD, wintypes.BOOL, wintypes.DWORD]
     kernel32.OpenProcess.restype = wintypes.HANDLE
+    kernel32.GetProcessTimes.argtypes = [
+        wintypes.HANDLE,
+        ctypes.POINTER(FileTime),
+        ctypes.POINTER(FileTime),
+        ctypes.POINTER(FileTime),
+        ctypes.POINTER(FileTime),
+    ]
+    kernel32.GetProcessTimes.restype = wintypes.BOOL
     kernel32.TerminateProcess.argtypes = [wintypes.HANDLE, wintypes.UINT]
     kernel32.TerminateProcess.restype = wintypes.BOOL
     kernel32.CloseHandle.argtypes = [wintypes.HANDLE]
     kernel32.CloseHandle.restype = wintypes.BOOL
+    def creation_time(handle: int) -> int | None:
+        created = FileTime()
+        exited = FileTime()
+        kernel = FileTime()
+        user = FileTime()
+        if not kernel32.GetProcessTimes(
+            handle,
+            ctypes.byref(created),
+            ctypes.byref(exited),
+            ctypes.byref(kernel),
+            ctypes.byref(user),
+        ):
+            return None
+        return (int(created.dwHighDateTime) << 32) | int(created.dwLowDateTime)
+
+    popen_handle = getattr(proc, "_handle", None)
+    if popen_handle is None:
+        return False
+    owned_root_created = creation_time(popen_handle)
+    if owned_root_created is None:
+        return False
+    root_handle = kernel32.OpenProcess(0x00000001 | 0x00100000, False, proc.pid)
+    if not root_handle:
+        return False
+    if creation_time(root_handle) != owned_root_created:
+        kernel32.CloseHandle(root_handle)
+        return False
     snapshot = kernel32.CreateToolhelp32Snapshot(0x00000002, 0)
     if snapshot == wintypes.HANDLE(-1).value:
-        return
+        kernel32.CloseHandle(root_handle)
+        return False
     children: dict[int, list[int]] = {}
     try:
         entry = ProcessEntry32W()
@@ -1650,51 +1681,42 @@ def _terminate_windows_process_tree(root_pid: int) -> None:
             present = kernel32.Process32NextW(snapshot, ctypes.byref(entry))
     finally:
         kernel32.CloseHandle(snapshot)
-    pending = [root_pid]
-    targets: list[int] = []
-    seen: set[int] = set()
-    while pending:
-        pid = pending.pop()
-        if pid in seen:
-            continue
-        seen.add(pid)
-        targets.append(pid)
-        pending.extend(children.get(pid, ()))
-    for pid in targets:
-        handle = kernel32.OpenProcess(0x00000001 | 0x00100000, False, pid)
-        if not handle:
-            continue
-        try:
+    pending = [(proc.pid, owned_root_created)]
+    targets = [(proc.pid, root_handle)]
+    seen = {proc.pid}
+    try:
+        while pending:
+            parent_pid, parent_created = pending.pop()
+            for pid in children.get(parent_pid, ()):
+                if pid in seen:
+                    continue
+                seen.add(pid)
+                handle = kernel32.OpenProcess(0x00000001 | 0x00100000, False, pid)
+                if not handle:
+                    continue
+                child_created = creation_time(handle)
+                if child_created is None or not _windows_child_creation_is_owned(
+                    parent_created, child_created,
+                ):
+                    kernel32.CloseHandle(handle)
+                    continue
+                targets.append((pid, handle))
+                pending.append((pid, child_created))
+        for _pid, handle in reversed(targets):
             kernel32.TerminateProcess(handle, 1)
-        finally:
+    finally:
+        for _pid, handle in targets:
             kernel32.CloseHandle(handle)
+    return True
 
 
 def _signal_owned_process_group(proc: subprocess.Popen) -> bool:
     """Phase 1: send the initial termination attempt to one owned group.
 
-    Returns True if phase 2/3 enforcement may still be needed. The
-    taskkill attempt is made even if the leader has already exited:
-    it can still fell descendants while the PID is valid, and skipping
-    it would leave live descendants of an already-reaped leader running.
+    Returns True if phase 2/3 enforcement may still be needed.
     """
     if os.name == "nt":
-        _terminate_windows_process_tree(proc.pid)
-        taskkill = _resolve_windows_taskkill()
-        if taskkill is None:
-            return True
-        try:
-            subprocess.run(
-                [taskkill, "/PID", str(proc.pid), "/T", "/F"],
-                capture_output=True,
-                text=True,
-                timeout=_OWNED_PROCESS_GRACE_SECONDS,
-                check=False,
-            )
-        except (OSError, subprocess.TimeoutExpired):
-            pass
-        # taskkill success does not collect this Popen's exit status. Always
-        # wait on its process handle, then enforce if termination is pending.
+        _terminate_windows_process_tree(proc)
         return True
     try:
         os.killpg(proc.pid, signal.SIGTERM)
@@ -1735,11 +1757,6 @@ def _await_owned_process_groups(procs: list[subprocess.Popen], grace_seconds: fl
 def _enforce_owned_process_group(proc: subprocess.Popen, grace_seconds: float) -> None:
     """Phase 3: force-kill survivors of the phase-1 termination attempt."""
     if os.name == "nt":
-        # No durable process-group boundary on Windows: taskkill /T can
-        # only walk the tree from a still-resolvable PID, so descendants
-        # that outlive the leader are not guaranteed to be owned (a
-        # durable Job-Object boundary is future work). The direct kill
-        # here only ever targets a still-live leader.
         if proc.poll() is None:
             proc.kill()
             try:
@@ -7007,7 +7024,7 @@ def codex_environment_auth_present(
         env=env, auth_flags=auth_flags,
     )
     if policy is None:
-        return has_codex_api_key
+        return True
     if policy.managed_provider_owns_auth:
         return True
     return has_codex_api_key and policy.api_login_allowed is not False
@@ -7048,8 +7065,12 @@ def codex_startup_auth_policy(
         api_login_allowed = (
             "api" in allowed if isinstance(allowed, list) else None
         )
-        managed_provider_owns_auth = False
         provider_id = requirements.get("modelProvider")
+        if provider_id is not None and not isinstance(provider_id, str):
+            return None
+        managed_provider_owns_auth = (
+            isinstance(provider_id, str) and provider_id != "openai"
+        )
         providers = requirements.get("modelProviders")
         if isinstance(provider_id, str) and isinstance(providers, dict):
             provider = providers.get(provider_id)

@@ -2926,6 +2926,14 @@ class AutoreviewAuthFallbackTests(unittest.TestCase):
         started_path = self.root / "probe-child-started"
         late_path = self.root / "probe-child-late"
         pids_path = self.root / "probe-pids"
+        unrelated = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)"])
+
+        def stop_unrelated() -> None:
+            if unrelated.poll() is None:
+                unrelated.terminate()
+                unrelated.wait(timeout=5)
+
+        self.addCleanup(stop_unrelated)
         child = (
             "import os,time; from pathlib import Path; "
             f"Path({str(started_path)!r}).write_text(str(os.getpid())); "
@@ -2966,6 +2974,7 @@ class AutoreviewAuthFallbackTests(unittest.TestCase):
         for pid in pids:
             with self.subTest(pid=pid):
                 self.assertFalse(self.process_is_running(pid))
+        self.assertTrue(self.process_is_running(unrelated.pid))
         next_result = AUTOREVIEW.run_auth_status_probe(
             [sys.executable, "-c", "print('selected route')"], self.root,
             env=AUTOREVIEW.safe_engine_env(
@@ -3021,6 +3030,20 @@ class AutoreviewAuthFallbackTests(unittest.TestCase):
                     "modelProviders": {"gateway": {"requires_openai_auth": False}},
                 }}},
                 AUTOREVIEW.CodexStartupAuthPolicy(False, True),
+            ),
+            (
+                {"configRequirements": {"requirements": {
+                    "allowedLoginMethods": ["chatgpt"],
+                    "modelProvider": "ollama",
+                }}},
+                AUTOREVIEW.CodexStartupAuthPolicy(False, True),
+            ),
+            (
+                {"configRequirements": {"requirements": {
+                    "allowedLoginMethods": ["chatgpt"],
+                    "modelProvider": "openai",
+                }}},
+                AUTOREVIEW.CodexStartupAuthPolicy(False, False),
             ),
             (
                 {"configRequirements": {"requirements": {}}},
@@ -3088,13 +3111,15 @@ class AutoreviewAuthFallbackTests(unittest.TestCase):
                 )
                 self.assertEqual(policy.call_count, 1)
 
-    def test_codex_unknown_policy_preserves_environment_api_key(self) -> None:
+    def test_codex_unknown_policy_preserves_native_route(self) -> None:
         with mock.patch.object(
             AUTOREVIEW, "codex_startup_auth_policy", return_value=None,
         ):
-            self.assertTrue(AUTOREVIEW.codex_environment_auth_present(
-                self.repo, "/codex", env={"CODEX_API_KEY": "synthetic-credential"},
-            ))
+            for env in ({}, {"CODEX_API_KEY": "synthetic-credential"}):
+                with self.subTest(env=env):
+                    self.assertTrue(AUTOREVIEW.codex_environment_auth_present(
+                        self.repo, "/codex", env=env,
+                    ))
 
     def test_codex_managed_provider_owns_auth(self) -> None:
         with mock.patch.object(
@@ -3556,14 +3581,16 @@ class AutoreviewAuthFallbackTests(unittest.TestCase):
         self.assertEqual(commands, [])
         self.assertEqual(notice, "")
 
-    def test_unknown_login_policy_keeps_environment_api_key_route(self) -> None:
-        commands, notice, _output = self.run_codex_attempts(
-            [], configured=False, login_missing=True, environment_auth=True,
-            policy_unavailable=True,
-        )
-        self.assertEqual(len(commands), 1)
-        self.assertNotIn('model_provider="review_api"', commands[0])
-        self.assertEqual(notice, "")
+    def test_unknown_login_policy_keeps_native_route(self) -> None:
+        for environment_auth in (False, True):
+            with self.subTest(environment_auth=environment_auth):
+                commands, notice, _output = self.run_codex_attempts(
+                    [], configured=False, login_missing=True,
+                    environment_auth=environment_auth, policy_unavailable=True,
+                )
+                self.assertEqual(len(commands), 1)
+                self.assertNotIn('model_provider="review_api"', commands[0])
+                self.assertEqual(notice, "")
 
     def test_managed_provider_owns_auth_before_account_refusal(self) -> None:
         commands, notice, _output = self.run_codex_attempts(

@@ -6544,24 +6544,19 @@ time.sleep(60)
 
     def test_terminate_process_group_uses_windows_process_api(self) -> None:
         proc = mock.Mock(pid=1234)
-        fake_taskkill = r"C:\Windows\System32\taskkill.exe"
+        terminate_tree = mock.Mock(return_value=True)
         with mock.patch.object(os, "name", "nt"), mock.patch.dict(
             self.helper["terminate_process_group"].__globals__,
-            {"_resolve_windows_taskkill": lambda: fake_taskkill},
+            {"_terminate_windows_process_tree": terminate_tree},
         ), mock.patch(
             "subprocess.run",
-            return_value=subprocess.CompletedProcess([], 0),
         ) as run:
             self.helper["terminate_process_group"](proc, grace_seconds=0.01)
-        argv = run.call_args.args[0]
-        self.assertEqual(argv, [fake_taskkill, "/PID", "1234", "/T", "/F"])
-        # A repo-local taskkill.exe on PATH/CWD must never be reachable here:
-        # the resolved argv[0] has to be an absolute path, never the bare name.
-        self.assertTrue(PureWindowsPath(argv[0]).is_absolute())
-        self.assertNotEqual(argv[0], "taskkill")
+        terminate_tree.assert_called_once_with(proc)
+        run.assert_not_called()
         proc.kill.assert_not_called()
 
-    def test_successful_windows_taskkill_still_waits_for_owned_processes(self) -> None:
+    def test_successful_windows_tree_termination_still_waits_for_owned_processes(self) -> None:
         for batched in (False, True):
             for force_required in (False, True):
                 with self.subTest(batched=batched, force_required=force_required):
@@ -6582,16 +6577,15 @@ time.sleep(60)
                         proc.wait.side_effect = wait
                         processes.append(proc)
 
-                    def taskkill(argv, **kwargs):
-                        events.append(("signal", int(argv[2])))
-                        # Success can precede the owned handle becoming signaled.
+                    def terminate_tree(proc):
+                        events.append(("signal", proc.pid))
                         self.assertTrue(all(proc.returncode is None for proc in processes))
-                        return subprocess.CompletedProcess(argv, 0)
+                        return True
 
                     with mock.patch.object(os, "name", "nt"), mock.patch.dict(
                         self.helper["terminate_process_group"].__globals__,
-                        {"_resolve_windows_taskkill": lambda: r"C:\Windows\System32\taskkill.exe"},
-                    ), mock.patch("subprocess.run", side_effect=taskkill):
+                        {"_terminate_windows_process_tree": terminate_tree},
+                    ):
                         if batched:
                             for proc in processes:
                                 self.helper["register_owned_process"](proc)
@@ -6611,37 +6605,37 @@ time.sleep(60)
                         self.assertEqual(proc.wait.call_count, 2 if force_required else 1)
                         self.assertEqual(proc.kill.call_count, int(force_required))
 
-    def test_terminate_process_group_skips_taskkill_when_unresolved(self) -> None:
+    def test_terminate_process_group_enforces_leader_when_tree_identity_is_unresolved(self) -> None:
         proc = mock.Mock(pid=1234)
         proc.poll.return_value = None
+        terminate_tree = mock.Mock(return_value=False)
         with mock.patch.object(os, "name", "nt"), mock.patch.dict(
             self.helper["terminate_process_group"].__globals__,
-            {"_resolve_windows_taskkill": lambda: None},
-        ), mock.patch("subprocess.run") as run:
+            {"_terminate_windows_process_tree": terminate_tree},
+        ):
             self.helper["terminate_process_group"](proc, grace_seconds=0.01)
-        run.assert_not_called()
+        terminate_tree.assert_called_once_with(proc)
         proc.kill.assert_called_once()
 
-    def test_terminate_process_group_attempts_taskkill_when_leader_already_exited(
+    def test_terminate_process_group_checks_identity_when_leader_already_exited(
         self,
     ) -> None:
-        # Regression for detached descendants leaking: taskkill /T is still
-        # worth attempting even once the leader PID has exited (it can still
-        # fell the tree while the PID is valid), but the direct-kill fallback
-        # only ever makes sense for a leader that is still alive.
         proc = mock.Mock(pid=1234)
         proc.poll.return_value = 0
-        fake_taskkill = r"C:\Windows\System32\taskkill.exe"
+        terminate_tree = mock.Mock(return_value=False)
         with mock.patch.object(os, "name", "nt"), mock.patch.dict(
             self.helper["terminate_process_group"].__globals__,
-            {"_resolve_windows_taskkill": lambda: fake_taskkill},
-        ), mock.patch(
-            "subprocess.run",
-            return_value=subprocess.CompletedProcess([], 1),
-        ) as run:
+            {"_terminate_windows_process_tree": terminate_tree},
+        ):
             self.helper["terminate_process_group"](proc, grace_seconds=0.01)
-        self.assertEqual(run.call_args.args[0][0], fake_taskkill)
+        terminate_tree.assert_called_once_with(proc)
         proc.kill.assert_not_called()
+
+    def test_windows_tree_rejects_children_older_than_the_verified_parent(self) -> None:
+        check = self.helper["_windows_child_creation_is_owned"]
+        self.assertFalse(check(200, 199))
+        self.assertTrue(check(200, 200))
+        self.assertTrue(check(200, 201))
 
     def test_owned_process_registry_terminates_all_tracked_groups(self) -> None:
         terminated: list[object] = []
