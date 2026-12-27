@@ -1613,13 +1613,7 @@ def _terminate_windows_process_tree(proc: subprocess.Popen) -> bool:
         return False
     import ctypes
     from ctypes import wintypes
-    trace = os.environ.get("GITHUB_ACTIONS") == "true"
-    print(
-        f"cleanup entered root={proc.pid} handle={getattr(proc, '_handle', None)!r} "
-        f"trace={trace}",
-        file=sys.stderr,
-        flush=True,
-    )
+    trace = True
 
     class ProcessEntry32W(ctypes.Structure):
         _fields_ = [
@@ -1694,10 +1688,15 @@ def _terminate_windows_process_tree(proc: subprocess.Popen) -> bool:
             kernel32.CloseHandle(snapshot)
         return parents
 
-    popen_handle = getattr(proc, "_handle", None)
-    if popen_handle is None:
+    root_handle = kernel32.OpenProcess(0x00100000, False, proc.pid)
+    if not root_handle:
+        if proc.poll() is None:
+            proc.kill()
         return False
-    root_created = creation_time(int(popen_handle))
+    try:
+        root_created = creation_time(root_handle)
+    finally:
+        kernel32.CloseHandle(root_handle)
     if trace:
         print(f"cleanup root={proc.pid} created={root_created}", file=sys.__stderr__)
     if root_created is None:
