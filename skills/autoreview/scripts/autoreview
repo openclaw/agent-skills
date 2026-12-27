@@ -1693,7 +1693,7 @@ def _terminate_windows_process_tree(proc: subprocess.Popen) -> bool:
             kernel32.CloseHandle(snapshot)
         return parents
 
-    root_handle = kernel32.OpenProcess(0x00100000, False, proc.pid)
+    root_handle = kernel32.OpenProcess(0x00000400, False, proc.pid)
     if not root_handle:
         if proc.poll() is None:
             proc.kill()
@@ -1729,7 +1729,7 @@ def _terminate_windows_process_tree(proc: subprocess.Popen) -> bool:
                 if pid in seen:
                     continue
                 seen.add(pid)
-                handle = kernel32.OpenProcess(0x00000001 | 0x00100000, False, pid)
+                handle = kernel32.OpenProcess(0x00000001 | 0x00000400, False, pid)
                 if not handle:
                     continue
                 child_created = creation_time(handle)
