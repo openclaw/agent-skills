@@ -3279,7 +3279,7 @@ class AutoreviewAuthFallbackTests(unittest.TestCase):
             self.assertEqual(
                 AUTOREVIEW.codex_system_auth_policy(),
                 AUTOREVIEW.CodexSystemAuthPolicy(
-                    False, True, api_login_allowed=True,
+                    os.name == "nt", True, api_login_allowed=True,
                     chatgpt_login_allowed=True,
                     managed_forced_login_method="api",
                 ),
