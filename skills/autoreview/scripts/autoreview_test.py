@@ -3236,9 +3236,12 @@ class AutoreviewAuthFallbackTests(unittest.TestCase):
             HKEY_LOCAL_MACHINE=object(),
             KEY_READ=0x20019,
             KEY_WOW64_64KEY=0x0100,
+            REG_SZ=1,
+            REG_EXPAND_SZ=2,
+            REG_MULTI_SZ=7,
         )
         registry.OpenKey.return_value = key
-        registry.QueryValueEx.return_value = (str(selected), 1)
+        registry.QueryValueEx.return_value = (str(selected), registry.REG_SZ)
         with (
             mock.patch.dict(sys.modules, {"winreg": registry}),
             mock.patch.object(AUTOREVIEW, "codex_windows_program_data_path") as known,
@@ -3260,6 +3263,9 @@ class AutoreviewAuthFallbackTests(unittest.TestCase):
             HKEY_LOCAL_MACHINE=object(),
             KEY_READ=0x20019,
             KEY_WOW64_64KEY=0x0100,
+            REG_SZ=1,
+            REG_EXPAND_SZ=2,
+            REG_MULTI_SZ=7,
         )
         with (
             mock.patch.dict(sys.modules, {"winreg": registry}),
@@ -3279,19 +3285,48 @@ class AutoreviewAuthFallbackTests(unittest.TestCase):
                 AUTOREVIEW.codex_windows_requirements_path(),
                 default_root / "OpenAI" / "Codex" / "requirements.toml",
             )
+            registry.QueryValueEx.side_effect = None
+            registry.QueryValueEx.return_value = (42, 4)
+            self.assertEqual(
+                AUTOREVIEW.codex_windows_requirements_path(),
+                default_root / "OpenAI" / "Codex" / "requirements.toml",
+            )
 
     def test_windows_requirements_path_defers_invalid_policy_values(self) -> None:
         registry = mock.Mock(
             HKEY_LOCAL_MACHINE=object(),
             KEY_READ=0x20019,
             KEY_WOW64_64KEY=0x0100,
+            REG_SZ=1,
+            REG_EXPAND_SZ=2,
+            REG_MULTI_SZ=7,
         )
         registry.OpenKey.return_value = object()
         with mock.patch.dict(sys.modules, {"winreg": registry}):
-            for value in (42, "relative\\requirements.toml"):
-                with self.subTest(value=value):
-                    registry.QueryValueEx.return_value = (value, 1)
+            for value, value_type in (
+                (42, registry.REG_SZ),
+                ("relative\\requirements.toml", registry.REG_SZ),
+                ([str(self.root / "one.toml"), str(self.root / "two.toml")],
+                 registry.REG_MULTI_SZ),
+            ):
+                with self.subTest(value=value, value_type=value_type):
+                    registry.QueryValueEx.return_value = (value, value_type)
                     self.assertIsNone(AUTOREVIEW.codex_windows_requirements_path())
+
+    def test_windows_requirements_path_accepts_single_multi_string_path(self) -> None:
+        selected = self.root / "managed" / "requirements.toml"
+        registry = mock.Mock(
+            HKEY_LOCAL_MACHINE=object(),
+            KEY_READ=0x20019,
+            KEY_WOW64_64KEY=0x0100,
+            REG_SZ=1,
+            REG_EXPAND_SZ=2,
+            REG_MULTI_SZ=7,
+        )
+        registry.OpenKey.return_value = object()
+        registry.QueryValueEx.return_value = ([str(selected)], registry.REG_MULTI_SZ)
+        with mock.patch.dict(sys.modules, {"winreg": registry}):
+            self.assertEqual(AUTOREVIEW.codex_windows_requirements_path(), selected)
 
     def test_unknown_windows_requirements_path_defers_auth_policy(self) -> None:
         with (

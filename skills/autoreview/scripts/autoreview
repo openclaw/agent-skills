@@ -6063,11 +6063,24 @@ def codex_windows_requirements_path() -> Path | None:
         return default_path()
     try:
         try:
-            value, _value_type = winreg.QueryValueEx(key, "RequirementsPath")
+            value, value_type = winreg.QueryValueEx(key, "RequirementsPath")
         except OSError:
             return default_path()
     finally:
         winreg.CloseKey(key)
+    if value_type in {winreg.REG_SZ, winreg.REG_EXPAND_SZ}:
+        if not isinstance(value, str):
+            return None
+    elif value_type == winreg.REG_MULTI_SZ:
+        if (
+            not isinstance(value, list)
+            or len(value) != 1
+            or not isinstance(value[0], str)
+        ):
+            return None
+        value = value[0]
+    else:
+        return default_path()
     if not isinstance(value, str):
         return None
     path = Path(value)
