@@ -6055,6 +6055,7 @@ def load_codex_auth_config(path: Path, *, strict: bool = False) -> dict[str, Any
 class CodexSystemAuthPolicy(NamedTuple):
     encrypted_keyring: bool
     provider_may_own_auth: bool
+    managed_credential_store: str | None = None
 
 
 def codex_windows_program_data_path() -> Path:
@@ -6111,7 +6112,8 @@ def codex_legacy_managed_config_path() -> Path | None:
 
 def codex_system_auth_policy() -> CodexSystemAuthPolicy | None:
     paths = [codex_system_config_path(), codex_legacy_managed_config_path()]
-    configs: list[dict[str, Any]] = []
+    configs: list[tuple[dict[str, Any], bool]] = []
+    legacy_path = codex_legacy_managed_config_path()
     for path in paths:
         if path is None:
             continue
@@ -6129,11 +6131,12 @@ def codex_system_auth_policy() -> CodexSystemAuthPolicy | None:
             return None
         if not isinstance(config, dict):
             return None
-        configs.append(config)
+        configs.append((config, path == legacy_path))
     encrypted_keyring = os.name == "nt"
     provider: str | None = None
     provider_may_own_auth = False
-    for config in configs:
+    managed_credential_store: str | None = None
+    for config, managed in configs:
         features = config.get("features")
         configured_keyring = (
             features.get("secret_auth_storage") if isinstance(features, dict) else None
@@ -6147,12 +6150,21 @@ def codex_system_auth_policy() -> CodexSystemAuthPolicy | None:
             return None
         if isinstance(configured_provider, str):
             provider = configured_provider
+        configured_store = config.get("cli_auth_credentials_store")
+        if managed and configured_store is not None:
+            if (
+                not isinstance(configured_store, str)
+                or configured_store not in {"auto", "file", "keyring", "ephemeral"}
+            ):
+                return None
+            managed_credential_store = configured_store
         provider_may_own_auth = provider_may_own_auth or any(
             key in config for key in ("profile", "profiles")
         )
     return CodexSystemAuthPolicy(
         encrypted_keyring,
         provider_may_own_auth or (provider is not None and provider != "openai"),
+        managed_credential_store,
     )
 
 
@@ -6560,6 +6572,12 @@ def stage_codex_auth_helper(repo: Path, runtime_root: Path, flags: list[str]) ->
 def codex_file_auth_source(repo: Path) -> Path | None:
     source_home = codex_source_home(repo)
     if source_home is None:
+        return None
+    system_policy = codex_system_auth_policy()
+    if (
+        system_policy is not None
+        and system_policy.managed_credential_store in {"keyring", "ephemeral"}
+    ):
         return None
     config = load_codex_auth_config(source_home / "config.toml")
     credential_store = config.get("cli_auth_credentials_store")

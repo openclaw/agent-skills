@@ -2943,14 +2943,23 @@ class AutoreviewAuthFallbackTests(unittest.TestCase):
                 ))
             legacy_config.write_text(
                 'model_provider = "openai"\n'
+                'cli_auth_credentials_store = "keyring"\n'
                 "[features]\n"
                 "secret_auth_storage = true\n",
                 encoding="utf-8",
             )
             self.assertEqual(
                 AUTOREVIEW.codex_system_auth_policy(),
-                AUTOREVIEW.CodexSystemAuthPolicy(True, False),
+                AUTOREVIEW.CodexSystemAuthPolicy(True, False, "keyring"),
             )
+            source_auth = self.home / "auth.json"
+            source_auth.write_text('{"token":"stale-file-account"}', encoding="utf-8")
+            self.assertIsNone(AUTOREVIEW.codex_file_auth_source(self.repo))
+            legacy_config.write_text(
+                'cli_auth_credentials_store = "file"\n',
+                encoding="utf-8",
+            )
+            self.assertEqual(AUTOREVIEW.codex_file_auth_source(self.repo), source_auth)
             legacy_config.write_text(
                 'model_provider = "gateway"\n',
                 encoding="utf-8",
@@ -3863,9 +3872,9 @@ class AutoreviewAuthFallbackTests(unittest.TestCase):
         self.assertNotIn('model_provider="review_api"', commands[0])
         self.assertEqual(notice, "")
 
-    def test_probe_and_reviewer_keep_existing_direct_keyring_account(self) -> None:
-        (self.home / "config.toml").write_text(
-            'cli_auth_credentials_store = "keyring"\n',
+    def test_legacy_managed_keyring_ignores_stale_file_account(self) -> None:
+        (self.home / "auth.json").write_text(
+            '{"token":"stale-file-account"}',
             encoding="utf-8",
         )
         (self.home / "direct-login").write_text("synthetic", encoding="utf-8")
@@ -3909,7 +3918,7 @@ output_path.write_text("clean", encoding="utf-8")
             mock.patch.object(
                 AUTOREVIEW,
                 "codex_system_auth_policy",
-                return_value=AUTOREVIEW.CodexSystemAuthPolicy(False, False),
+                return_value=AUTOREVIEW.CodexSystemAuthPolicy(False, False, "keyring"),
             ),
         ):
             output = AUTOREVIEW.run_codex(args, self.repo, "same review input")
