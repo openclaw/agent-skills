@@ -7697,6 +7697,24 @@ else:
                 os.environ.clear()
                 os.environ.update(old)
 
+    def test_empty_codex_home_ignores_unavailable_platform_home(self) -> None:
+        old = os.environ.copy()
+        with tempfile.TemporaryDirectory() as tempdir:
+            repo = init_repo(Path(tempdir))
+            try:
+                os.environ["CODEX_HOME"] = ""
+                with mock.patch.object(
+                    Path,
+                    "home",
+                    side_effect=RuntimeError("unavailable platform home"),
+                ):
+                    self.assertIsNone(
+                        self.helper["codex_source_home"](repo)
+                    )
+            finally:
+                os.environ.clear()
+                os.environ.update(old)
+
     @unittest.skipIf(os.name == "nt", "POSIX shared scratch roots")
     def test_codex_rejects_shared_scratch_before_runtime_setup(self) -> None:
         with tempfile.TemporaryDirectory() as tempdir:

@@ -6054,10 +6054,10 @@ def load_codex_auth_config(path: Path, *, strict: bool = False) -> dict[str, Any
 
 def codex_source_home(repo: Path) -> Path | None:
     raw = os.environ.get("CODEX_HOME", "").strip()
-    candidate = Path(raw).expanduser() if raw else Path.home() / ".codex"
     try:
+        candidate = Path(raw).expanduser() if raw else Path.home() / ".codex"
         resolved = candidate.resolve()
-    except OSError:
+    except (OSError, RuntimeError):
         return None
     return (
         resolved
