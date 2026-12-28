@@ -3106,6 +3106,44 @@ class AutoreviewAuthFallbackTests(unittest.TestCase):
             self.repo, policy=policy, auth_flags=flags,
         ))
 
+    def test_static_file_fallback_defers_workspace_and_encoding_unknowns(self) -> None:
+        config_path = self.home / "config.toml"
+        auth_path = self.home / "auth.json"
+        config_path.write_text(
+            'cli_auth_credentials_store = "file"\n', encoding="utf-8",
+        )
+        account = '{"auth_mode":"apikey","OPENAI_API_KEY":"synthetic"}'
+        auth_path.write_text(account, encoding="utf-8")
+        flags = ("-c", 'forced_login_method="chatgpt"')
+        policy = AUTOREVIEW.CodexSystemAuthPolicy(
+            False, False, api_login_allowed=True,
+            chatgpt_login_allowed=True, workspace_restrictions_present=True,
+        )
+        self.assertFalse(AUTOREVIEW.codex_file_api_login_definitely_excluded(
+            self.repo, policy=policy, auth_flags=flags,
+        ))
+        policy = policy._replace(workspace_restrictions_present=False)
+        self.assertFalse(AUTOREVIEW.codex_file_api_login_definitely_excluded(
+            self.repo, policy=policy,
+            auth_flags=(*flags, "-c", 'forced_chatgpt_workspace_id="other"'),
+        ))
+        config_path.write_text(
+            'cli_auth_credentials_store = "file"\n'
+            'forced_chatgpt_workspace_id = "other"\n',
+            encoding="utf-8",
+        )
+        self.assertFalse(AUTOREVIEW.codex_file_api_login_definitely_excluded(
+            self.repo, policy=policy, auth_flags=flags,
+        ))
+        config_path.write_text(
+            'cli_auth_credentials_store = "file"\n', encoding="utf-8",
+        )
+        auth_path.write_bytes(account.encode("utf-16"))
+        self.assertIsNone(AUTOREVIEW.codex_file_auth_source(self.repo))
+        self.assertFalse(AUTOREVIEW.codex_file_api_login_definitely_excluded(
+            self.repo, policy=policy, auth_flags=flags,
+        ))
+
     def test_login_probe_skips_non_file_credential_stores(self) -> None:
         env = AUTOREVIEW.safe_engine_env(
             self.repo, [Path("/codex").parent], engine="codex",
@@ -3238,7 +3276,7 @@ class AutoreviewAuthFallbackTests(unittest.TestCase):
                     True, True, "auto", nonfile_credential_store=True,
                 ),
             )
-            self.assertEqual(AUTOREVIEW.codex_file_auth_source(self.repo), source_auth)
+            self.assertIsNone(AUTOREVIEW.codex_file_auth_source(self.repo))
             system_requirements.unlink()
             legacy_config.write_text(
                 'cli_auth_credentials_store = "file"\n',
@@ -3264,7 +3302,7 @@ class AutoreviewAuthFallbackTests(unittest.TestCase):
                     False, True, "auto", nonfile_credential_store=True,
                 ),
             )
-            self.assertEqual(AUTOREVIEW.codex_file_auth_source(self.repo), source_auth)
+            self.assertIsNone(AUTOREVIEW.codex_file_auth_source(self.repo))
             system_requirements.write_text(
                 'allowed_login_methods = ["chatgpt"]\n',
                 encoding="utf-8",
@@ -3274,6 +3312,19 @@ class AutoreviewAuthFallbackTests(unittest.TestCase):
                 AUTOREVIEW.CodexSystemAuthPolicy(
                     False, True, api_login_allowed=False,
                     chatgpt_login_allowed=True,
+                ),
+            )
+            system_requirements.write_text(
+                'allowed_login_methods = ["api", "chatgpt"]\n'
+                'allowed_chatgpt_workspaces = ["managed-workspace"]\n',
+                encoding="utf-8",
+            )
+            self.assertEqual(
+                AUTOREVIEW.codex_system_auth_policy(),
+                AUTOREVIEW.CodexSystemAuthPolicy(
+                    False, True, api_login_allowed=True,
+                    chatgpt_login_allowed=True,
+                    workspace_restrictions_present=True,
                 ),
             )
             system_requirements.write_text(
@@ -3375,7 +3426,7 @@ class AutoreviewAuthFallbackTests(unittest.TestCase):
                     False, True, "auto", nonfile_credential_store=True,
                 ),
             )
-            self.assertEqual(AUTOREVIEW.codex_file_auth_source(self.repo), source_auth)
+            self.assertIsNone(AUTOREVIEW.codex_file_auth_source(self.repo))
             system_requirements.unlink()
             mdm_config.return_value = (None, {
                 "allowed_login_methods": ["api", "chatgpt"],
@@ -4083,6 +4134,7 @@ class AutoreviewAuthFallbackTests(unittest.TestCase):
         probe_auth_error: bool = False, probe_auth_unavailable: bool = False,
         symlink_auth: bool = False, file_api_auth: bool = False,
         malformed_file_api_auth: bool = False,
+        managed_credential_store: str | None = None,
     ):
         if configured:
             self.configure_provider()
@@ -4210,6 +4262,7 @@ class AutoreviewAuthFallbackTests(unittest.TestCase):
                         None if policy_unavailable else AUTOREVIEW.CodexSystemAuthPolicy(
                             False,
                             managed_provider_owns_auth,
+                            managed_credential_store=managed_credential_store,
                             api_login_allowed=managed_api_allowed,
                             chatgpt_login_allowed=managed_chatgpt_allowed,
                             managed_forced_login_method=managed_forced_login_method,
@@ -4397,6 +4450,23 @@ class AutoreviewAuthFallbackTests(unittest.TestCase):
         self.assertEqual(len(commands), 1)
         self.assertNotIn('model_provider="review_api"', commands[0])
         self.assertEqual(notice, "")
+
+    def test_managed_auto_keeps_native_fallback_before_file_setup(self) -> None:
+        commands, notice, output = self.run_codex_attempts(
+            ["Not logged in. Run `codex login` or set CODEX_API_KEY"],
+            file_auth_error=True, file_api_auth=True,
+            forced_login_method="chatgpt", managed_api_allowed=True,
+            managed_chatgpt_allowed=True, managed_credential_store="auto",
+        )
+        self.assertEqual(output, "clean")
+        self.assertEqual(len(commands), 2)
+        self.assertNotIn('model_provider="review_api"', commands[0])
+        self.assertIn('model_provider="review_api"', commands[1])
+        self.assertEqual(
+            notice,
+            "codex auth: subscription route failed (authentication); "
+            "retrying on configured provider review_api\n",
+        )
 
     def test_no_fallback_missing_login_stops_before_review(self) -> None:
         commands, notice, _output = self.run_codex_attempts(
@@ -4610,7 +4680,7 @@ output_path.write_text("clean", encoding="utf-8")
             ["exec:direct:True"],
         )
 
-    def test_managed_auto_stages_file_account_instead_of_operator_keyring(self) -> None:
+    def test_managed_auto_keeps_native_operator_account_selection(self) -> None:
         (self.home / "auth.json").write_text(
             '{"OPENAI_API_KEY":"synthetic-file-account"}',
             encoding="utf-8",
@@ -4629,9 +4699,13 @@ home = Path(os.environ["CODEX_HOME"])
 flags = [args[index + 1] for index, value in enumerate(args[:-1]) if value == "-c"]
 stores = [value.split("=", 1)[1].strip('"') for value in flags
           if value.startswith("cli_auth_credentials_store=")]
-store = stores[-1] if stores else "keyring"
-present = store == "file" and (home / "auth.json").is_file()
+store = stores[-1] if stores else "auto"
+file_present = (home / "auth.json").is_file()
 keyring_present = (home / "direct-login").exists()
+present = (
+    (store == "file" and file_present)
+    or (store == "auto" and (keyring_present or file_present))
+)
 kind = "login" if args[-2:] == ["login", "status"] else "exec"
 with Path(os.environ["AUTOREVIEW_FAKE_AUTH_TRACE"]).open("a", encoding="utf-8") as output:
     output.write(f"{kind}:{store}:{present}:{keyring_present}\n")
@@ -4666,7 +4740,7 @@ output_path.write_text("clean", encoding="utf-8")
         self.assertEqual(output, "clean")
         self.assertEqual(
             trace.read_text(encoding="utf-8").splitlines(),
-            ["exec:file:True:False"],
+            ["exec:auto:True:True"],
         )
 
     def test_login_probe_timeout_keeps_subscription_first(self) -> None:

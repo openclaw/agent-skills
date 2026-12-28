@@ -88,10 +88,12 @@ File authentication requires permission to create a symlink in the private
 runtime home (on Windows, enable Developer Mode or grant symlink permission).
 The link lets Codex atomically save sign-ins and refreshed credentials to the
 operator's original file. If creating it fails, review stops; hard links and
-credential copies cannot preserve that behavior. Keyring and `auto` stores keep
-their existing behavior. This does not remove hard links left by older interrupted
-reviews; remove only the stale review's runtime directory after verifying it is
-no longer in use.
+credential copies cannot preserve that behavior. Keyring and managed `auto`
+stores keep their native credential path so the existing authentication retry
+remains reachable. Static provider selection also defers when workspace policy
+is present or credential JSON is not UTF-8. This does not remove hard links left
+by older interrupted reviews; remove only the stale review's runtime directory
+after verifying it is no longer in use.
 Live authentication failure → stop attempt fast; retry pass once on operator's
 validated configured named command-auth route, including context + catalogue.
 The subscription refusing a model for ChatGPT sign-in (`not supported when using

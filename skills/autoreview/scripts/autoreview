@@ -6000,6 +6000,7 @@ class CodexSystemAuthPolicy(NamedTuple):
     chatgpt_login_allowed: bool | None = None
     managed_forced_login_method: str | None = None
     default_forced_login_method: str | None = None
+    workspace_restrictions_present: bool = False
 
 
 def codex_windows_program_data_path() -> Path:
@@ -6261,6 +6262,7 @@ def codex_system_auth_policy() -> CodexSystemAuthPolicy | None:
     chatgpt_login_allowed: bool | None = None
     managed_forced_login_method: str | None = None
     default_forced_login_method: str | None = None
+    workspace_restrictions_present = False
     nonfile_credential_store = False
     for config, managed, requirements in configs:
         features = config.get("features")
@@ -6302,6 +6304,8 @@ def codex_system_auth_policy() -> CodexSystemAuthPolicy | None:
                 return None
             api_login_allowed = "api" in allowed_login_methods
             chatgpt_login_allowed = "chatgpt" in allowed_login_methods
+        if requirements and "allowed_chatgpt_workspaces" in config:
+            workspace_restrictions_present = True
         forced_login_method = (
             None if requirements else config.get("forced_login_method")
         )
@@ -6316,6 +6320,8 @@ def codex_system_auth_policy() -> CodexSystemAuthPolicy | None:
             else:
                 default_forced_login_method = forced_login_method
         if not requirements:
+            if "forced_chatgpt_workspace_id" in config:
+                workspace_restrictions_present = True
             provider_may_own_auth = provider_may_own_auth or any(
                 key in config for key in ("profile", "profiles")
             )
@@ -6328,6 +6334,7 @@ def codex_system_auth_policy() -> CodexSystemAuthPolicy | None:
         chatgpt_login_allowed,
         managed_forced_login_method,
         default_forced_login_method,
+        workspace_restrictions_present,
     )
 
 
@@ -6739,7 +6746,7 @@ def codex_file_auth_source(repo: Path) -> Path | None:
     system_policy = codex_system_auth_policy()
     if (
         system_policy is None
-        or system_policy.managed_credential_store not in {None, "auto", "file"}
+        or system_policy.managed_credential_store not in {None, "file"}
     ):
         return None
     config = load_codex_auth_config(source_home / "config.toml")
@@ -6755,7 +6762,7 @@ def codex_file_auth_source(repo: Path) -> Path | None:
         return None
     try:
         data = read_file_bytes(source_auth, 1_000_000)
-        parsed = json.loads(data)
+        parsed = json.loads(data.decode("utf-8"))
     except (OSError, SystemExit, UnicodeError, json.JSONDecodeError, RecursionError):
         return None
     if not isinstance(parsed, dict):
@@ -7439,7 +7446,7 @@ def codex_login_probe_is_local_only(
     except (OSError, RuntimeError):
         return False
     try:
-        auth = json.loads(read_file_bytes(source, 1_000_000))
+        auth = json.loads(read_file_bytes(source, 1_000_000).decode("utf-8"))
     except (OSError, SystemExit, UnicodeError, json.JSONDecodeError, RecursionError):
         return False
     if not isinstance(auth, dict):
@@ -7494,10 +7501,17 @@ def codex_file_api_login_definitely_excluded(
     if configured_store is not None and not isinstance(configured_store, str):
         return False
     selected_store: str | None = None
+    if (
+        policy.workspace_restrictions_present
+        or "forced_chatgpt_workspace_id" in config
+    ):
+        return False
     for index, flag in enumerate(auth_flags[:-1]):
         if flag != "-c":
             continue
         key, separator, value = auth_flags[index + 1].partition("=")
+        if separator and key.strip() == "forced_chatgpt_workspace_id":
+            return False
         if separator and key.strip() == "cli_auth_credentials_store":
             selected_store = value.strip().strip('"\'')
     effective_store = (
@@ -7524,7 +7538,7 @@ def codex_file_api_login_definitely_excluded(
     ):
         return False
     try:
-        auth = json.loads(read_file_bytes(source, 1_000_000))
+        auth = json.loads(read_file_bytes(source, 1_000_000).decode("utf-8"))
     except (OSError, SystemExit, UnicodeError, json.JSONDecodeError, RecursionError):
         return False
     if not isinstance(auth, dict):

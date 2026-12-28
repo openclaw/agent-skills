@@ -155,6 +155,8 @@ that refusal.
   `reviewer_unavailable` before prompt transmission. Probe error/timeout →
   subscription first. Explicit provider → no probe. `--codex-no-fallback`
   still detects a missing login but never selects the configured provider.
+  Managed `auto`, workspace-constrained, and unreadable credential states stay
+  on native Codex so its existing authentication retry remains available.
 - Live auth failure → stop attempt fast. Retry pass once on operator's configured,
   validated named command-auth provider; print selected provider. No valid route → fail.
 - Subscription refuses the model for ChatGPT sign-in → same one-time retry, same model,
