@@ -3229,6 +3229,85 @@ class AutoreviewAuthFallbackTests(unittest.TestCase):
         with mock.patch.dict(os.environ, {"ProgramData": str(self.root)}):
             self.assertEqual(AUTOREVIEW.codex_system_config_path(), expected)
 
+    def test_windows_requirements_path_uses_64_bit_group_policy_value(self) -> None:
+        selected = self.root / "managed" / "requirements.toml"
+        key = object()
+        registry = mock.Mock(
+            HKEY_LOCAL_MACHINE=object(),
+            KEY_READ=0x20019,
+            KEY_WOW64_64KEY=0x0100,
+        )
+        registry.OpenKey.return_value = key
+        registry.QueryValueEx.return_value = (str(selected), 1)
+        with (
+            mock.patch.dict(sys.modules, {"winreg": registry}),
+            mock.patch.object(AUTOREVIEW, "codex_windows_program_data_path") as known,
+        ):
+            self.assertEqual(AUTOREVIEW.codex_windows_requirements_path(), selected)
+        registry.OpenKey.assert_called_once_with(
+            registry.HKEY_LOCAL_MACHINE,
+            r"SOFTWARE\Policies\OpenAI\Codex",
+            0,
+            registry.KEY_READ | registry.KEY_WOW64_64KEY,
+        )
+        registry.QueryValueEx.assert_called_once_with(key, "RequirementsPath")
+        registry.CloseKey.assert_called_once_with(key)
+        known.assert_not_called()
+
+    def test_windows_requirements_path_falls_back_only_for_registry_errors(self) -> None:
+        default_root = self.root / "program-data"
+        registry = mock.Mock(
+            HKEY_LOCAL_MACHINE=object(),
+            KEY_READ=0x20019,
+            KEY_WOW64_64KEY=0x0100,
+        )
+        with (
+            mock.patch.dict(sys.modules, {"winreg": registry}),
+            mock.patch.object(
+                AUTOREVIEW, "codex_windows_program_data_path", return_value=default_root,
+            ),
+        ):
+            registry.OpenKey.side_effect = PermissionError
+            self.assertEqual(
+                AUTOREVIEW.codex_windows_requirements_path(),
+                default_root / "OpenAI" / "Codex" / "requirements.toml",
+            )
+            registry.OpenKey.side_effect = None
+            registry.OpenKey.return_value = object()
+            registry.QueryValueEx.side_effect = FileNotFoundError
+            self.assertEqual(
+                AUTOREVIEW.codex_windows_requirements_path(),
+                default_root / "OpenAI" / "Codex" / "requirements.toml",
+            )
+
+    def test_windows_requirements_path_defers_invalid_policy_values(self) -> None:
+        registry = mock.Mock(
+            HKEY_LOCAL_MACHINE=object(),
+            KEY_READ=0x20019,
+            KEY_WOW64_64KEY=0x0100,
+        )
+        registry.OpenKey.return_value = object()
+        with mock.patch.dict(sys.modules, {"winreg": registry}):
+            for value in (42, "relative\\requirements.toml"):
+                with self.subTest(value=value):
+                    registry.QueryValueEx.return_value = (value, 1)
+                    self.assertIsNone(AUTOREVIEW.codex_windows_requirements_path())
+
+    def test_unknown_windows_requirements_path_defers_auth_policy(self) -> None:
+        with (
+            mock.patch.object(AUTOREVIEW, "codex_system_config_path", return_value=None),
+            mock.patch.object(
+                AUTOREVIEW, "codex_legacy_managed_config_path", return_value=None,
+            ),
+            mock.patch.object(
+                AUTOREVIEW, "codex_macos_managed_layers", return_value=(None, None),
+            ),
+            mock.patch.object(
+                AUTOREVIEW, "codex_system_requirements_path", return_value=None,
+            ),
+        ):
+            self.assertIsNone(AUTOREVIEW.codex_system_auth_policy())
+
     def test_login_probe_drops_checkout_path_and_startup_hooks(self) -> None:
         checkout_bin = self.repo / "bin"
         checkout_bin.mkdir()

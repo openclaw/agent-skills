@@ -6039,10 +6039,45 @@ def codex_legacy_managed_config_path() -> Path | None:
     return None if os.name == "nt" else Path("/etc/codex/managed_config.toml")
 
 
-def codex_system_requirements_path() -> Path:
+def codex_windows_requirements_path() -> Path | None:
+    def default_path() -> Path:
+        return (
+            codex_windows_program_data_path()
+            / "OpenAI"
+            / "Codex"
+            / "requirements.toml"
+        )
+
+    try:
+        import winreg
+    except ImportError:
+        return None
+    try:
+        key = winreg.OpenKey(
+            winreg.HKEY_LOCAL_MACHINE,
+            r"SOFTWARE\Policies\OpenAI\Codex",
+            0,
+            winreg.KEY_READ | winreg.KEY_WOW64_64KEY,
+        )
+    except OSError:
+        return default_path()
+    try:
+        try:
+            value, _value_type = winreg.QueryValueEx(key, "RequirementsPath")
+        except OSError:
+            return default_path()
+    finally:
+        winreg.CloseKey(key)
+    if not isinstance(value, str):
+        return None
+    path = Path(value)
+    return path if path.is_absolute() else None
+
+
+def codex_system_requirements_path() -> Path | None:
     if os.name != "nt":
         return Path("/etc/codex/requirements.toml")
-    return codex_windows_program_data_path() / "OpenAI" / "Codex" / "requirements.toml"
+    return codex_windows_requirements_path()
 
 
 def _codex_macos_managed_preference(key_name: bytes) -> dict[str, Any] | None:
@@ -6171,6 +6206,8 @@ def codex_system_auth_policy() -> CodexSystemAuthPolicy | None:
     if macos_managed_config is not None:
         configs.append((macos_managed_config, True))
     requirements_path = codex_system_requirements_path()
+    if requirements_path is None:
+        return None
     try:
         requirements_text = requirements_path.read_text(encoding="utf-8")
     except FileNotFoundError:
