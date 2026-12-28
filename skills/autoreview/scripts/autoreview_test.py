@@ -3012,7 +3012,17 @@ class AutoreviewAuthFallbackTests(unittest.TestCase):
     def test_login_probe_open_pipe_deadline_still_launches_reviewer(self) -> None:
         child_pid_path = self.root / "open-pipe-child-pid"
         review_started_path = self.root / "open-pipe-review-started"
-        child = "import time; time.sleep(4)"
+        emit_path = self.root / "open-pipe-emit"
+        emitted_path = self.root / "open-pipe-emitted"
+        child = (
+            "import os,sys,time; from pathlib import Path; "
+            f"emit = Path({str(emit_path)!r}); "
+            "exec(\"while not emit.exists():\\n time.sleep(0.01)\"); "
+            "exec(\"try:\\n for index in range(200): print(f'late-{index}', flush=True)\\n"
+            "except BrokenPipeError:\\n sys.stdout = open(os.devnull, 'w')\"); "
+            f"Path({str(emitted_path)!r}).write_text('done'); "
+            "time.sleep(4)"
+        )
         launcher = (
             "import subprocess,sys,time; from pathlib import Path; "
             f"child = subprocess.Popen([sys.executable, '-c', {child!r}]); "
@@ -3029,6 +3039,13 @@ class AutoreviewAuthFallbackTests(unittest.TestCase):
         args.codex_config = []
         real_probe = AUTOREVIEW.run_auth_status_probe
         real_terminate = AUTOREVIEW.terminate_process_group
+        real_queue = AUTOREVIEW.queue.Queue
+        queues = []
+
+        def queue_factory(*args, **kwargs):
+            instance = real_queue(*args, **kwargs)
+            queues.append(instance)
+            return instance
 
         def probe(_command, cwd, **kwargs):
             return real_probe(launcher_command, cwd, **kwargs)
@@ -3062,6 +3079,7 @@ class AutoreviewAuthFallbackTests(unittest.TestCase):
                 mock.patch.object(AUTOREVIEW, "ensure_codex_isolation_supported"), \
                 mock.patch.object(AUTOREVIEW, "run_auth_status_probe", side_effect=probe), \
                 mock.patch.object(AUTOREVIEW, "terminate_process_group", side_effect=terminate), \
+                mock.patch.object(AUTOREVIEW.queue, "Queue", side_effect=queue_factory), \
                 mock.patch.object(AUTOREVIEW, "codex_command", side_effect=reviewer_command):
             result = AUTOREVIEW.run_codex(args, self.repo, "same review input")
         elapsed = time.monotonic() - started
@@ -3071,6 +3089,14 @@ class AutoreviewAuthFallbackTests(unittest.TestCase):
         child_pid = int(child_pid_path.read_text())
         self.assertTrue(self.process_is_running(child_pid))
         self.assertLess(elapsed, 2.5)
+        queued = sum(instance.qsize() for instance in queues)
+        emit_path.write_text("emit")
+        deadline = time.monotonic() + 2
+        while not emitted_path.exists() and time.monotonic() < deadline:
+            time.sleep(0.01)
+        self.assertTrue(emitted_path.exists())
+        time.sleep(0.1)
+        self.assertEqual(sum(instance.qsize() for instance in queues), queued)
         deadline = time.monotonic() + 6
         while self.process_is_running(child_pid) and time.monotonic() < deadline:
             time.sleep(0.05)

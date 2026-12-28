@@ -2336,12 +2336,15 @@ def collect_streamed_process(
 ) -> subprocess.CompletedProcess[str]:
     started = time.monotonic()
     events: queue.Queue[tuple[str, str | None]] = queue.Queue()
+    reader_cancelled = threading.Event()
     stdout_parts = [] if stdout_parts is None else stdout_parts
     stderr_parts: list[str] = []
 
     def read_stream(name: str, stream: Any) -> None:
         try:
             for line in iter(stream.readline, ""):
+                if reader_cancelled.is_set():
+                    break
                 if engine_stage is not None:
                     try:
                         engine_stage.seen(name + "_text_read")
@@ -2357,7 +2360,8 @@ def collect_streamed_process(
             raise
         finally:
             stream.close()
-            events.put((name, None))
+            if not reader_cancelled.is_set():
+                events.put((name, None))
 
     def write_stdin() -> None:
         if proc.stdin is None or input_text is None:
@@ -2382,6 +2386,7 @@ def collect_streamed_process(
         if deadline.expired():
             deadline.terminate(proc)
         if deadline.drain_expired():
+            reader_cancelled.set()
             break
         try:
             if not open_streams:
@@ -2404,6 +2409,7 @@ def collect_streamed_process(
         if not deadline.terminated and stop_on_output is not None and stop_on_output(name, line):
             # Use the same bounded process-group cleanup as deadlines/signals.
             # Return before displaying the triggering authentication diagnostic.
+            reader_cancelled.set()
             terminate_process_group(proc)
             return subprocess.CompletedProcess(
                 args, 1, "".join(stdout_parts), "".join(stderr_parts),
@@ -2439,6 +2445,7 @@ def collect_streamed_process(
     stdout = "".join(stdout_parts)
     stderr = "".join(stderr_parts)
     if deadline.terminated:
+        reader_cancelled.set()
         return deadline.completed_process(args, stdout, stderr)
     return subprocess.CompletedProcess(args, returncode, stdout, stderr)
 
