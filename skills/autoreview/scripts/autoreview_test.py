@@ -2940,6 +2940,50 @@ class AutoreviewAuthFallbackTests(unittest.TestCase):
             ))
         probe.assert_not_called()
 
+    def test_login_probe_checks_file_api_key_only_when_policy_excludes_it(self) -> None:
+        auth_path = self.home / "auth.json"
+        accounts = (
+            {"auth_mode": "apikey", "OPENAI_API_KEY": "synthetic"},
+            {"OPENAI_API_KEY": "synthetic"},
+        )
+        excluded_policies = (
+            (AUTOREVIEW.CodexSystemAuthPolicy(
+                False, False, api_login_allowed=False,
+            ), ()),
+            (AUTOREVIEW.CodexSystemAuthPolicy(False, False), (
+                "-c", 'forced_login_method="chatgpt"',
+            )),
+        )
+        for account in accounts:
+            auth_path.write_text(json.dumps(account), encoding="utf-8")
+            for policy, auth_flags in excluded_policies:
+                with self.subTest(account=account, policy=policy, auth_flags=auth_flags), \
+                        mock.patch.object(
+                            AUTOREVIEW, "codex_system_auth_policy", return_value=policy,
+                        ), mock.patch.object(
+                            AUTOREVIEW, "run_auth_status_probe",
+                            return_value=subprocess.CompletedProcess(
+                                [], 1, "", "Not logged in\n",
+                            ),
+                        ) as probe:
+                    self.assertTrue(AUTOREVIEW.codex_subscription_login_missing(
+                        self.repo, "/codex", self.root, auth_flags=auth_flags,
+                    ))
+                probe.assert_called_once()
+            conflicting_policy = AUTOREVIEW.CodexSystemAuthPolicy(
+                False, False, api_login_allowed=False,
+            )
+            with self.subTest(account=account, policy="conflicting"), \
+                    mock.patch.object(
+                        AUTOREVIEW, "codex_system_auth_policy",
+                        return_value=conflicting_policy,
+                    ), mock.patch.object(AUTOREVIEW, "run_auth_status_probe") as probe:
+                self.assertFalse(AUTOREVIEW.codex_subscription_login_missing(
+                    self.repo, "/codex", self.root,
+                    auth_flags=("-c", 'forced_login_method="api"'),
+                ))
+            probe.assert_not_called()
+
     def test_deeply_nested_file_auth_is_unknown(self) -> None:
         auth_path = self.home / "auth.json"
         auth_path.write_text(

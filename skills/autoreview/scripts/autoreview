@@ -7365,18 +7365,43 @@ def codex_login_probe_is_local_only(
         return False
     if not isinstance(auth, dict):
         return False
-    mode = auth.get("auth_mode")
-    if mode is not None:
-        return isinstance(mode, str) and mode in {"chatgpt", "chatgptAuthTokens"}
-    return not any(
+    api_login_allowed = policy.api_login_allowed
+    for index, flag in enumerate(auth_flags[:-1]):
+        if flag != "-c":
+            continue
+        key, separator, value = auth_flags[index + 1].partition("=")
+        if separator and key.strip() == "forced_login_method":
+            operator_allows_api = value.strip().strip('"\'') == "api"
+            if (
+                api_login_allowed is not None
+                and operator_allows_api != api_login_allowed
+            ):
+                # Native managed-policy precedence is not reproduced here.
+                return False
+            api_login_allowed = operator_allows_api
+    api_login_prohibited = api_login_allowed is False
+    other_remote_credentials = any(
         auth.get(key) is not None
         for key in (
-            "OPENAI_API_KEY",
             "agent_identity",
             "personal_access_token",
             "bedrock_api_key",
             "bedrock_access_keys",
         )
+    )
+    mode = auth.get("auth_mode")
+    if mode is not None:
+        return isinstance(mode, str) and (
+            mode in {"chatgpt", "chatgptAuthTokens"}
+            or (
+                mode == "apikey"
+                and api_login_prohibited
+                and not other_remote_credentials
+            )
+        )
+    return (
+        not other_remote_credentials
+        and (auth.get("OPENAI_API_KEY") is None or api_login_prohibited)
     )
 
 
