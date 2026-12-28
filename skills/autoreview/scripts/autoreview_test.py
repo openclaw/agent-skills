@@ -3219,6 +3219,7 @@ class AutoreviewAuthFallbackTests(unittest.TestCase):
                 self.assertFalse(AUTOREVIEW.codex_subscription_login_missing(self.repo, "/codex", self.root))
                 self.assertEqual(out.getvalue() + err.getvalue(), "")
 
+    @unittest.skipIf(os.name == "nt", "POSIX process-group boundary")
     def test_login_probe_deadline_cleans_up_tree_and_launches_reviewer(self) -> None:
         started_path = self.root / "probe-child-started"
         late_path = self.root / "probe-child-late"
@@ -3305,6 +3306,7 @@ class AutoreviewAuthFallbackTests(unittest.TestCase):
                 self.assertFalse(self.process_is_running(pid))
         self.assertTrue(self.process_is_running(unrelated.pid))
 
+    @unittest.skipIf(os.name == "nt", "POSIX process-group boundary")
     def test_login_probe_open_pipe_deadline_still_launches_reviewer(self) -> None:
         child_pid_path = self.root / "open-pipe-child-pid"
         review_started_path = self.root / "open-pipe-review-started"
