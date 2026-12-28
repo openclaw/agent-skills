@@ -4137,6 +4137,7 @@ class AutoreviewAuthFallbackTests(unittest.TestCase):
         malformed_file_api_auth: bool = False,
         managed_credential_store: str | None = None,
         encrypted_keyring: bool = False,
+        expect_file_auth_guard: bool = False,
     ):
         if configured:
             self.configure_provider()
@@ -4161,6 +4162,18 @@ class AutoreviewAuthFallbackTests(unittest.TestCase):
         commands = []
         stoppers = []
         temporary_paths = []
+        guarded_paths = []
+        guard_active = 0
+
+        @contextlib.contextmanager
+        def protect_file_auth(path):
+            nonlocal guard_active
+            guarded_paths.append(path)
+            guard_active += 1
+            try:
+                yield
+            finally:
+                guard_active -= 1
 
         def run(command, _cwd, **kwargs):
             if command[-2:] == ["login", "status"]:
@@ -4168,6 +4181,8 @@ class AutoreviewAuthFallbackTests(unittest.TestCase):
                 self.assertIn(AUTOREVIEW.codex_reviewer_keyring_backend_flag(), command)
                 return AUTOREVIEW.TimedOutEngineProcess(command, 124, "", "")
             commands.append(command)
+            if expect_file_auth_guard:
+                self.assertEqual(guard_active, 1 if len(commands) == 1 else 0)
             temporary_paths.extend((
                 _cwd, Path(kwargs["env"]["HOME"]).parent,
                 Path(command[command.index("--output-schema") + 1]),
@@ -4275,6 +4290,10 @@ class AutoreviewAuthFallbackTests(unittest.TestCase):
                 login_stage as probe, \
                 auth_stage, \
                 probe_auth_stage, \
+                mock.patch.object(
+                    AUTOREVIEW, "protect_windows_codex_file_auth",
+                    side_effect=protect_file_auth,
+                ), \
                 mock.patch.object(AUTOREVIEW, "load_codex_auth_fallback_route", wraps=AUTOREVIEW.load_codex_auth_fallback_route) as discover, \
                 mock.patch.object(AUTOREVIEW, "run_with_heartbeat", side_effect=run), \
                 contextlib.redirect_stderr(stderr):
@@ -4302,6 +4321,11 @@ class AutoreviewAuthFallbackTests(unittest.TestCase):
                     self.assertEqual(probe.call_args.args[2], temporary_paths[0])
             if no_fallback:
                 discover.assert_not_called()
+        self.assertEqual(guard_active, 0)
+        self.assertEqual(
+            guarded_paths,
+            [self.home / "auth.json"] if expect_file_auth_guard else [],
+        )
         self.assertEqual(bool(temporary_paths), bool(commands))
         self.assertFalse(any(path.exists() for path in temporary_paths))
         return commands, stderr.getvalue(), output
@@ -4461,6 +4485,7 @@ class AutoreviewAuthFallbackTests(unittest.TestCase):
             forced_login_method="chatgpt", managed_api_allowed=True,
             managed_chatgpt_allowed=True, managed_credential_store="auto",
             encrypted_keyring=True,
+            expect_file_auth_guard=True,
         )
         self.assertEqual(output, "clean")
         self.assertEqual(len(commands), 2)
