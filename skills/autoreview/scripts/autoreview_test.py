@@ -4461,6 +4461,7 @@ class AutoreviewAuthFallbackTests(unittest.TestCase):
         self.assertEqual(output, "clean")
         self.assertEqual(len(commands), 2)
         self.assertNotIn('model_provider="review_api"', commands[0])
+        self.assertIn('model_provider="openai"', commands[0])
         self.assertIn('model_provider="review_api"', commands[1])
         self.assertEqual(
             notice,

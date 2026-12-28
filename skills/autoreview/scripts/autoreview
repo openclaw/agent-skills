@@ -7878,6 +7878,22 @@ def run_codex(args: argparse.Namespace, repo: Path, prompt: str) -> str:
             runtime_codex_home = runtime_root / "codex-home"
             probe_codex_home = runtime_root / "probe-codex-home"
             command_auth = any(flag.startswith("model_provider=") for flag in route[0])
+            system_policy = codex_system_auth_policy()
+            if (
+                not command_auth
+                and system_policy is not None
+                and not system_policy.provider_may_own_auth
+            ):
+                # CODEX_HOME must stay on the operator's namespace for native
+                # keyring/auto selection. Pin the built-in subscription backend
+                # so an auth-only operator fallback selector cannot become an
+                # incomplete provider after --ignore-user-config strips its
+                # definition from the isolated reviewer.
+                route = CodexInferenceRoute(
+                    [*route.flags, "-c", 'model_provider="openai"'],
+                    route.catalogue,
+                    route.bearer_token,
+                )
             auth_fallback = (
                 load_codex_auth_fallback_route(repo, overrides, command_auth=command_auth)
                 if allow_fallback and not command_auth else None
@@ -7918,7 +7934,6 @@ def run_codex(args: argparse.Namespace, repo: Path, prompt: str) -> str:
                     login_auth_flags.extend([
                         "-c", file_store_flag,
                     ])
-                system_policy = codex_system_auth_policy()
                 file_api_login_excluded = (
                     auth_fallback is not None
                     and system_policy is not None

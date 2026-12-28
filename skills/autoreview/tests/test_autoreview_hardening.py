@@ -8839,18 +8839,20 @@ os.execv(target, [str(target), *sys.argv[1:]])
             self.assertEqual(len(run_invocations), len(probe_invocations) + 2)
             self.assertEqual(run_invocations[0]["argv"], ["--version"])
             login_argv = run_invocations[-2]["argv"]
-            self.assertEqual(login_argv[:5], [
+            self.assertEqual(login_argv[:7], [
                 "-c",
                 'cli_auth_credentials_store="file"',
+                "-c",
+                'model_provider="openai"',
                 "-c",
                 "project_root_markers=[]",
                 "-c",
             ])
             self.assertRegex(
-                login_argv[5],
+                login_argv[7],
                 r'^projects=\{".+"=\{trust_level="untrusted"\}\}$',
             )
-            self.assertEqual(login_argv[6:], [
+            self.assertEqual(login_argv[8:], [
                 "-c",
                 'cli_auth_credentials_store="file"',
                 "-c",
