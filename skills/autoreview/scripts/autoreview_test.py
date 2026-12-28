@@ -3270,7 +3270,10 @@ class AutoreviewAuthFallbackTests(unittest.TestCase):
                 ),
             )
             system_config.write_text(
-                'model_provider = "gateway"\n', encoding="utf-8",
+                'model_provider = "gateway"\n'
+                "[features]\n"
+                "secret_auth_storage = false\n",
+                encoding="utf-8",
             )
             legacy_config.write_text(
                 'forced_login_method = "api"\n',
@@ -3279,7 +3282,7 @@ class AutoreviewAuthFallbackTests(unittest.TestCase):
             self.assertEqual(
                 AUTOREVIEW.codex_system_auth_policy(),
                 AUTOREVIEW.CodexSystemAuthPolicy(
-                    os.name == "nt", True, api_login_allowed=True,
+                    False, True, api_login_allowed=True,
                     chatgpt_login_allowed=True,
                     managed_forced_login_method="api",
                 ),
