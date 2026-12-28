@@ -8877,9 +8877,13 @@ os.execv(target, [str(target), *sys.argv[1:]])
                 *run_invocations,
             ]
             for invocation in isolated_invocations:
+                normalized = normalized_runtime_env(invocation)
+                if invocation is run_invocations[-2]:
+                    self.assertEqual(normalized["CODEX_HOME"], "probe-codex-home")
+                    normalized["CODEX_HOME"] = "codex-home"
                 self.assertEqual(
                     normalized_runtime_env(probe_invocations[0]),
-                    normalized_runtime_env(invocation),
+                    normalized,
                 )
             source_status_env = run_invocations[-2]["env"]
             self.assertIsInstance(source_status_env, dict)

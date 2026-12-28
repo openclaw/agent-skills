@@ -6128,17 +6128,13 @@ def _codex_macos_managed_preference(key_name: bytes) -> dict[str, Any] | None:
     return config
 
 
-def codex_macos_managed_config() -> dict[str, Any] | None:
+def codex_macos_managed_layers() -> tuple[dict[str, Any] | None, dict[str, Any] | None]:
     if sys.platform != "darwin":
-        return None
-    combined: dict[str, Any] = {}
-    found = False
-    for key_name in (b"config_toml_base64", b"requirements_toml_base64"):
-        layer = _codex_macos_managed_preference(key_name)
-        if layer is not None:
-            combined.update(layer)
-            found = True
-    return combined if found else None
+        return None, None
+    return (
+        _codex_macos_managed_preference(b"config_toml_base64"),
+        _codex_macos_managed_preference(b"requirements_toml_base64"),
+    )
 
 
 def codex_system_auth_policy() -> CodexSystemAuthPolicy | None:
@@ -6146,7 +6142,6 @@ def codex_system_auth_policy() -> CodexSystemAuthPolicy | None:
     paths = [
         (codex_system_config_path(), False),
         (legacy_path, True),
-        (codex_system_requirements_path(), True),
     ]
     configs: list[tuple[dict[str, Any], bool]] = []
     for path, managed in paths:
@@ -6168,11 +6163,32 @@ def codex_system_auth_policy() -> CodexSystemAuthPolicy | None:
             return None
         configs.append((config, managed))
     try:
-        macos_managed_config = codex_macos_managed_config()
+        macos_managed_config, macos_managed_requirements = (
+            codex_macos_managed_layers()
+        )
     except (OSError, ValueError, UnicodeError):
         return None
     if macos_managed_config is not None:
         configs.append((macos_managed_config, True))
+    requirements_path = codex_system_requirements_path()
+    try:
+        requirements_text = requirements_path.read_text(encoding="utf-8")
+    except FileNotFoundError:
+        pass
+    except (OSError, UnicodeError):
+        return None
+    else:
+        import tomllib
+
+        try:
+            requirements = tomllib.loads(requirements_text)
+        except ValueError:
+            return None
+        if not isinstance(requirements, dict):
+            return None
+        configs.append((requirements, True))
+    if macos_managed_requirements is not None:
+        configs.append((macos_managed_requirements, True))
     encrypted_keyring = os.name == "nt"
     provider_may_own_auth = False
     managed_credential_store: str | None = None
@@ -6658,7 +6674,7 @@ def codex_file_auth_source(repo: Path) -> Path | None:
     try:
         data = read_file_bytes(source_auth, 1_000_000)
         parsed = json.loads(data)
-    except (OSError, SystemExit, UnicodeError, json.JSONDecodeError):
+    except (OSError, SystemExit, UnicodeError, json.JSONDecodeError, RecursionError):
         return None
     if not isinstance(parsed, dict):
         return None
@@ -7295,7 +7311,7 @@ def codex_login_probe_is_local_only(
         return False
     try:
         auth = json.loads(read_file_bytes(source, 1_000_000))
-    except (OSError, SystemExit, UnicodeError, json.JSONDecodeError):
+    except (OSError, SystemExit, UnicodeError, json.JSONDecodeError, RecursionError):
         return False
     if not isinstance(auth, dict):
         return False
@@ -7629,6 +7645,7 @@ def run_codex(args: argparse.Namespace, repo: Path, prompt: str) -> str:
             )
             runtime_root = Path(runtime_dir)
             runtime_codex_home = runtime_root / "codex-home"
+            probe_codex_home = runtime_root / "probe-codex-home"
             command_auth = any(flag.startswith("model_provider=") for flag in route[0])
             auth_fallback = (
                 load_codex_auth_fallback_route(repo, overrides, command_auth=command_auth)
@@ -7651,7 +7668,7 @@ def run_codex(args: argparse.Namespace, repo: Path, prompt: str) -> str:
                 file_auth_source = codex_file_auth_source(repo)
                 if file_auth_source is not None:
                     try:
-                        prepare_codex_probe_auth(file_auth_source, runtime_codex_home)
+                        prepare_codex_probe_auth(file_auth_source, probe_codex_home)
                     except (OSError, SystemExit):
                         pass
                     else:
@@ -7659,6 +7676,7 @@ def run_codex(args: argparse.Namespace, repo: Path, prompt: str) -> str:
                         subscription_env = codex_runtime_env(
                             repo, runtime_root, codex_bin, file_auth_linked=True,
                         )
+                        subscription_env["CODEX_HOME"] = str(probe_codex_home)
                 file_store_flag = 'cli_auth_credentials_store="file"'
                 if (
                     file_auth_source is not None
@@ -7690,8 +7708,6 @@ def run_codex(args: argparse.Namespace, repo: Path, prompt: str) -> str:
                             "configured provider or credential environment is available; "
                             "sign in to Codex or configure an approved provider, then retry"
                         )
-                if not command_auth and probe_auth_staged:
-                    (runtime_codex_home / "auth.json").unlink(missing_ok=True)
             auth_config = prepare_codex_inference_config(route, runtime_root)
             auth_config = stage_codex_auth_helper(repo, runtime_root, auth_config)
             file_auth_linked = bool(

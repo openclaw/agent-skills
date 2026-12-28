@@ -2940,6 +2940,21 @@ class AutoreviewAuthFallbackTests(unittest.TestCase):
             ))
         probe.assert_not_called()
 
+    def test_deeply_nested_file_auth_is_unknown(self) -> None:
+        auth_path = self.home / "auth.json"
+        auth_path.write_text(
+            '{"nested":' + "[" * 2_000 + "0" + "]" * 2_000 + "}",
+            encoding="utf-8",
+        )
+        with mock.patch.object(
+            AUTOREVIEW.json, "loads", side_effect=RecursionError,
+        ), mock.patch.object(AUTOREVIEW, "run_auth_status_probe") as probe:
+            self.assertFalse(AUTOREVIEW.codex_subscription_login_missing(
+                self.repo, "/codex", self.root,
+            ))
+            probe.assert_not_called()
+            self.assertIsNone(AUTOREVIEW.codex_file_auth_source(self.repo))
+
     def test_login_probe_skips_non_file_credential_stores(self) -> None:
         env = AUTOREVIEW.safe_engine_env(
             self.repo, [Path("/codex").parent], engine="codex",
@@ -2997,7 +3012,7 @@ class AutoreviewAuthFallbackTests(unittest.TestCase):
                 AUTOREVIEW, "codex_legacy_managed_config_path", return_value=legacy_config,
             ),
             mock.patch.object(
-                AUTOREVIEW, "codex_macos_managed_config", return_value=None,
+                AUTOREVIEW, "codex_macos_managed_layers", return_value=(None, None),
             ) as mdm_config,
         ):
             self.assertEqual(
@@ -3115,17 +3130,32 @@ class AutoreviewAuthFallbackTests(unittest.TestCase):
             )
             self.assertIsNone(AUTOREVIEW.codex_system_auth_policy())
             system_requirements.unlink()
-            mdm_config.return_value = {
+            mdm_config.return_value = ({
                 "model_provider": "openai",
                 "cli_auth_credentials_store": "auto",
-            }
+            }, None)
             self.assertEqual(
                 AUTOREVIEW.codex_system_auth_policy(),
                 AUTOREVIEW.CodexSystemAuthPolicy(
                     False, True, "auto", nonfile_credential_store=True,
                 ),
             )
-            mdm_config.return_value = None
+            mdm_config.return_value = ({
+                "cli_auth_credentials_store": "keyring",
+            }, None)
+            system_requirements.write_text(
+                'cli_auth_credentials_store = "auto"\n',
+                encoding="utf-8",
+            )
+            self.assertEqual(
+                AUTOREVIEW.codex_system_auth_policy(),
+                AUTOREVIEW.CodexSystemAuthPolicy(
+                    False, True, "auto", nonfile_credential_store=True,
+                ),
+            )
+            self.assertEqual(AUTOREVIEW.codex_file_auth_source(self.repo), source_auth)
+            system_requirements.unlink()
+            mdm_config.return_value = (None, None)
             system_config.write_text("invalid TOML [", encoding="utf-8")
             self.assertIsNone(AUTOREVIEW.codex_system_auth_policy())
             self.assertFalse(AUTOREVIEW.codex_subscription_login_missing(
@@ -3180,18 +3210,18 @@ class AutoreviewAuthFallbackTests(unittest.TestCase):
                 mock.patch.object(AUTOREVIEW.sys, "platform", "darwin"),
                 mock.patch("ctypes.CDLL", return_value=core_foundation),
             ):
-                return AUTOREVIEW.codex_macos_managed_config(), copies
+                return AUTOREVIEW.codex_macos_managed_layers(), copies
 
         self.assertEqual(
             load([True, True, False]),
-            ({"cli_auth_credentials_store": "auto"}, 1),
+            (({"cli_auth_credentials_store": "auto"}, None), 1),
         )
         self.assertEqual(
             load([False, True, True]),
-            ({"cli_auth_credentials_store": "auto"}, 1),
+            ((None, {"cli_auth_credentials_store": "auto"}), 1),
         )
-        self.assertEqual(load([True, False, False]), (None, 1))
-        self.assertEqual(load([False, False]), (None, 0))
+        self.assertEqual(load([True, False, False]), ((None, None), 1))
+        self.assertEqual(load([False, False]), ((None, None), 0))
 
     @unittest.skipUnless(os.name == "nt", "Windows known-folder behavior")
     def test_system_config_path_ignores_program_data_environment(self) -> None:
@@ -3688,6 +3718,7 @@ class AutoreviewAuthFallbackTests(unittest.TestCase):
         environment_key: str | None = None,
         policy_unavailable: bool = False,
         managed_provider_owns_auth: bool = False,
+        probe_auth_error: bool = False,
     ):
         if configured:
             self.configure_provider()
@@ -3748,7 +3779,7 @@ class AutoreviewAuthFallbackTests(unittest.TestCase):
             credentials["CODEX_API_KEY"] = "synthetic-credential"
         if environment_key is not None:
             credentials[environment_key] = "synthetic-credential"
-        if file_auth_error:
+        if file_auth_error or probe_auth_error:
             (self.home / "auth.json").write_text(
                 '{"auth_mode":"chatgpt"}', encoding="utf-8",
             )
@@ -3758,6 +3789,21 @@ class AutoreviewAuthFallbackTests(unittest.TestCase):
                 side_effect=OSError("symlink unavailable"),
             )
             if file_auth_error else contextlib.nullcontext()
+        )
+
+        def fail_probe_after_create(_source: Path, probe_home: Path) -> None:
+            probe_home.mkdir(parents=True, exist_ok=True)
+            (probe_home / "auth.json").write_text(
+                '{"auth_mode":"chatgpt"}', encoding="utf-8",
+            )
+            raise OSError("probe copy failed")
+
+        probe_auth_stage = (
+            mock.patch.object(
+                AUTOREVIEW, "prepare_codex_probe_auth",
+                side_effect=fail_probe_after_create,
+            )
+            if probe_auth_error else contextlib.nullcontext()
         )
         login_stage = (
             mock.patch.object(
@@ -3783,6 +3829,7 @@ class AutoreviewAuthFallbackTests(unittest.TestCase):
                 ), \
                 login_stage as probe, \
                 auth_stage, \
+                probe_auth_stage, \
                 mock.patch.object(AUTOREVIEW, "load_codex_auth_fallback_route", wraps=AUTOREVIEW.load_codex_auth_fallback_route) as discover, \
                 mock.patch.object(AUTOREVIEW, "run_with_heartbeat", side_effect=run), \
                 contextlib.redirect_stderr(stderr):
@@ -3792,7 +3839,7 @@ class AutoreviewAuthFallbackTests(unittest.TestCase):
                 output = str(exc)
             except OSError as exc:
                 output = exc
-            expected_probe_calls = int(not explicit)
+            expected_probe_calls = int(not explicit and not probe_auth_error)
             self.assertEqual(probe.call_count, expected_probe_calls)
             if probe.call_count:
                 self.assertEqual(probe.call_args.args[0], self.repo)
@@ -3808,6 +3855,19 @@ class AutoreviewAuthFallbackTests(unittest.TestCase):
         )
         self.assertIsInstance(output, OSError)
         self.assertEqual(commands, [])
+        self.assertEqual(notice, "")
+
+    def test_failed_probe_copy_cannot_occupy_reviewer_auth_path(self) -> None:
+        def inspect(_command, env, _attempt):
+            reviewer_auth = Path(env["CODEX_HOME"]) / "auth.json"
+            self.assertTrue(reviewer_auth.is_symlink())
+            self.assertTrue(os.path.samefile(reviewer_auth, self.home / "auth.json"))
+
+        commands, notice, output = self.run_codex_attempts(
+            [], probe_auth_error=True, inspect_attempt=inspect,
+        )
+        self.assertEqual(output, "clean")
+        self.assertEqual(len(commands), 1)
         self.assertEqual(notice, "")
 
     def test_missing_login_selects_fallback_before_file_auth_prerequisite(self) -> None:
