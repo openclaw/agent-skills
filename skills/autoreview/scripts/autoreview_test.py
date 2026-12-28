@@ -3872,7 +3872,7 @@ class AutoreviewAuthFallbackTests(unittest.TestCase):
         self.assertNotIn('model_provider="review_api"', commands[0])
         self.assertEqual(notice, "")
 
-    def test_legacy_managed_keyring_ignores_stale_file_account(self) -> None:
+    def test_legacy_managed_nonfile_store_ignores_stale_file_account(self) -> None:
         (self.home / "auth.json").write_text(
             '{"token":"stale-file-account"}',
             encoding="utf-8",
@@ -3913,20 +3913,23 @@ output_path.write_text("clean", encoding="utf-8")
             "--engine-timeout-seconds", "30",
         ]):
             args = AUTOREVIEW.reviewer_args(AUTOREVIEW.parse_args())[0]
-        with (
-            mock.patch.object(AUTOREVIEW, "ensure_codex_isolation_supported"),
-            mock.patch.object(
-                AUTOREVIEW,
-                "codex_system_auth_policy",
-                return_value=AUTOREVIEW.CodexSystemAuthPolicy(False, False, "keyring"),
-            ),
-        ):
-            output = AUTOREVIEW.run_codex(args, self.repo, "same review input")
-        self.assertEqual(output, "clean")
-        self.assertEqual(
-            (self.home / "keyring-trace").read_text(encoding="utf-8").splitlines(),
-            ["login:direct:True", "exec:direct:True"],
-        )
+        for store in ("keyring", "auto"):
+            with (
+                self.subTest(store=store),
+                mock.patch.object(AUTOREVIEW, "ensure_codex_isolation_supported"),
+                mock.patch.object(
+                    AUTOREVIEW,
+                    "codex_system_auth_policy",
+                    return_value=AUTOREVIEW.CodexSystemAuthPolicy(False, False, store),
+                ),
+            ):
+                output = AUTOREVIEW.run_codex(args, self.repo, "same review input")
+            self.assertEqual(output, "clean")
+            self.assertEqual(
+                (self.home / "keyring-trace").read_text(encoding="utf-8").splitlines(),
+                ["login:direct:True", "exec:direct:True"],
+            )
+            (self.home / "keyring-trace").unlink()
 
     def test_probe_and_reviewer_use_staged_file_account_over_system_keyring(self) -> None:
         (self.home / "auth.json").write_text(

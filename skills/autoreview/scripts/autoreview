@@ -6576,7 +6576,7 @@ def codex_file_auth_source(repo: Path) -> Path | None:
     system_policy = codex_system_auth_policy()
     if (
         system_policy is not None
-        and system_policy.managed_credential_store in {"keyring", "ephemeral"}
+        and system_policy.managed_credential_store not in {None, "file"}
     ):
         return None
     config = load_codex_auth_config(source_home / "config.toml")
