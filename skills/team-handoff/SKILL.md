@@ -36,7 +36,8 @@ locale is installed. Use a valid locale name when forcing locale decoding.
 Commands never invoke a Python interpreter.
 
 In a legacy locale, the default follows Python 3.14, which the catalog
-uses for validation. Operators who previously used Python 3.15's default
+uses for validation. On macOS, a selected POSIX locale stays ASCII when
+UTF-8 mode is disabled, as in Python 3.14. Operators who used Python 3.15's default
 UTF-8 decoding in such a locale can retain it with `PYTHONUTF8=1`.
 
 ## Setup (once per machine)

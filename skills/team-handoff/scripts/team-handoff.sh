@@ -90,24 +90,29 @@ remote_cli_word() {
 message_charset() {
   local setting="${LC_ALL:-${LC_CTYPE:-${LANG:-C}}}" info charset candidate
   case "${PYTHONUTF8:-}:$setting" in 1:*|:C|:POSIX) printf 'UTF-8'; return ;; esac
-  if ! info="$(locale charmap 2>&1)"; then
-    case "$setting" in C|POSIX) printf 'US-ASCII'; return ;; esac
+  if info="$(locale charmap 2>&1)"; then
+    charset="${info##*$'\n'}"
+    case "$charset" in
+      ASCII|US-ASCII|ANSI_X3.4-1968)
+        # glibc warns on fallback. macOS silently reports the effective LC_CTYPE.
+        if [[ "$info" != "$charset" || "$(locale 2>/dev/null)" == *'LC_CTYPE="C"'* ]]; then setting=C; fi
+        charset=US-ASCII ;;
+    esac
+  elif [[ "$setting" = C || "$setting" = POSIX ]]; then
+    charset=US-ASCII
+  else
     case ".${setting%%@*}" in *.[Uu][Tt][Ff]-8|*.[Uu][Tt][Ff]8) printf 'UTF-8'; return ;; esac
     echo "Cannot determine the message encoding. Install locale or use PYTHONUTF8=1." >&2
     return 1
   fi
-  charset="${info##*$'\n'}"
-  case "$charset" in
-    ASCII|US-ASCII|ANSI_X3.4-1968)
-      # glibc warns on fallback. macOS silently reports the effective LC_CTYPE.
-      if [[ "$info" != "$charset" || "$(locale 2>/dev/null)" == *'LC_CTYPE="C"'* ]]; then setting=C; fi
-      charset=US-ASCII ;;
-  esac
   case "${PYTHONUTF8:-}:$setting" in :C|:POSIX) printf 'UTF-8'; return ;; esac
-  if [[ -z "${LC_ALL:-}" && "${PYTHONCOERCECLOCALE:-}" != 0 && ( "$setting" = C || "$setting" = POSIX ) ]]; then
+  # Darwin libc preserves POSIX, which Python 3.14 does not coerce to UTF-8.
+  if [[ -z "${LC_ALL:-}" && "${PYTHONCOERCECLOCALE:-}" != 0 &&
+      ( "$setting" = C || ( "$setting" = POSIX && "$OSTYPE" != darwin* ) ) ]]; then
+    local probe=$'\xc3\xa9'
     for candidate in C.UTF-8 C.utf8 UTF-8; do
-      info="$(LC_ALL="$candidate" locale charmap 2>&1)" || continue
-      case "$info" in UTF-8|UTF8|utf8) printf 'UTF-8'; return ;; esac
+      # Bash counts the two bytes as one character only after a successful UTF-8 selection.
+      if (LC_ALL=C; LC_ALL="$candidate"; [ "${#probe}" -eq 1 ]) 2>/dev/null; then printf 'UTF-8'; return; fi
     done
   fi
   printf '%s' "$charset"

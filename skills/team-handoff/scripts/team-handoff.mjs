@@ -82,7 +82,10 @@ function decode(bytes, charset, source, recovery) {
       input: bytes, stdio: ["pipe", "pipe", "pipe"], maxBuffer: Math.max(1024 * 1024, 4 * bytes.length + 16),
     });
     return new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(decoded);
-  } catch {
+  } catch (error) {
+    if (["ENOENT", "EACCES", "EPERM"].includes(error.code)) {
+      throw new Error("Cannot run iconv for " + charset + ". Install iconv and make it executable on PATH.");
+    }
     throw new Error("Cannot read " + source + " in " + charset + ". " + recovery);
   }
 }

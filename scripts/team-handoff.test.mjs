@@ -267,6 +267,21 @@ for (const track of tracks) {
         assert.equal(preview.status, 0, preview.stderr);
         assert.equal(JSON.parse(preview.stdout).message, (expectedUtf8 ? "café" : "cafÃ©") + (expectedUtf8 ? "…" : ellipsis));
       }
+      writeFileSync(join(work, "handoff notes.md"), Buffer.from("café", "latin1"));
+      const converter = join(bin, "iconv");
+      unlinkSync(converter);
+      for (const unavailable of ["missing", "not executable"]) {
+        if (unavailable === "not executable") writeFileSync(converter, "", { mode: 0o600 });
+        const preview = invoke([...create, "--dry-run"], {}, { ...locale, PYTHONUTF8: "0" });
+        if (track === "released") {
+          assert.equal(preview.status, 0, preview.stderr);
+          assert.equal(JSON.parse(preview.stdout).message, "café" + ellipsis);
+        } else {
+          assert.equal(preview.status, 1);
+          assert.match(preview.stderr, /iconv.*executable.*PATH/);
+          assert.doesNotMatch(preview.stderr, /Re-enter/);
+        }
+      }
     });
 
     if (process.platform === "linux") {
@@ -366,6 +381,34 @@ for (const track of tracks) {
         assert.match(unknown.stderr, /Cannot determine the message encoding/);
       }
       assert.equal(calls().length, modes.length);
+    });
+
+    await t.test("coerces C when a UTF-8 locale is installed and locale tools are missing", t => {
+      const { bin, work, invoke, calls } = fixture(t, track);
+      unlinkSync(join(bin, "locale"));
+      unlinkSync(join(bin, "iconv"));
+      writeFileSync(join(work, "handoff notes.md"), "café");
+      const args = ["create", "--label", "text", "--message-file", "handoff notes.md"];
+      for (const LANG of ["C", "POSIX"]) {
+        const env = { LANG, LC_ALL: undefined, LC_CTYPE: undefined, PYTHONUTF8: "0" };
+        const before = calls().length;
+        let coerces = LANG === "C" || process.platform !== "darwin";
+        if (!coerces && track === "released") {
+          // Python 3.15 also coerces Darwin's POSIX locale. The port follows 3.14.
+          const oracle = run(join(bin, "python3"), ["-c", "import locale; print(locale.getpreferredencoding(False))"], { env });
+          assert.equal(oracle.status, 0, oracle.stderr);
+          coerces = /^utf-?8$/i.test(oracle.stdout.trim());
+        }
+        const preview = invoke([...args, "--dry-run"], {}, env);
+        assert.equal(preview.status, coerces ? 0 : 1, preview.stderr);
+        if (coerces) assert.equal(JSON.parse(preview.stdout).message, "café…");
+        assert.equal(calls().length, before);
+        const created = invoke(args, accepted, env);
+        assert.equal(created.status, coerces ? 0 : 1, created.stderr);
+        if (coerces) assert.equal(JSON.parse(calls().at(-1).args.at(-1)).message, "café");
+        assert.equal(invoke(args, accepted, { ...env, PYTHONCOERCECLOCALE: "0" }).status, 1);
+        assert.equal(calls().length, before + Number(coerces));
+      }
     });
 
     await t.test("creates an ASCII handoff in the C locale without encoding tools", t => {
