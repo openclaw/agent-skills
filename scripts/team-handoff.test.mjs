@@ -317,9 +317,10 @@ for (const track of tracks) {
       assert.deepEqual(calls(), []);
     });
 
-    await t.test("reads ordinary UTF-8 text without a locale utility", t => {
+    await t.test("reads UTF-8 and honors the host's explicit C locale on a minimal PATH", t => {
       const { bin, work, invoke, calls } = fixture(t, track);
       unlinkSync(join(bin, "locale"));
+      unlinkSync(join(bin, "iconv"));
       writeFileSync(join(work, "handoff notes.md"), "café");
       const args = [...create, "--dry-run"];
       const env = { LANG: "en_US.UTF-8", LC_ALL: undefined };
@@ -330,6 +331,20 @@ for (const track of tracks) {
         const unknown = invoke(args, {}, { LANG: "en_US.ISO-8859-1", LC_ALL: undefined });
         assert.equal(unknown.status, 1);
         assert.match(unknown.stderr, /Cannot determine the message encoding/);
+      }
+      const asciiArgs = ["create", "--label", "text", "--message-file", "handoff notes.md", "--dry-run"];
+      for (const LC_ALL of ["C", "POSIX"]) {
+        const env = { LC_ALL, PYTHONUTF8: "0" };
+        writeFileSync(join(work, "handoff notes.md"), "ascii");
+        const result = invoke(asciiArgs, {}, env);
+        if (process.platform === "darwin") {
+          assert.equal(result.status, 0, result.stderr);
+          assert.equal(JSON.parse(result.stdout).message, "ascii…");
+        } else {
+          assert.equal(result.status, 1);
+        }
+        writeFileSync(join(work, "handoff notes.md"), "café");
+        assert.equal(invoke(asciiArgs, {}, env).status, 1);
       }
       assert.deepEqual(calls(), []);
     });

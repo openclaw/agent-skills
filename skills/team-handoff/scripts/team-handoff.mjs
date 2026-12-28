@@ -2,6 +2,7 @@ import {
   chmodSync, constants, copyFileSync, linkSync, mkdirSync, mkdtempSync, readFileSync, realpathSync,
   rmSync, writeFileSync,
 } from "node:fs";
+import { isAscii } from "node:buffer";
 import { execFileSync } from "node:child_process";
 import { dirname, join } from "node:path";
 
@@ -75,6 +76,7 @@ function prefix(text, length) {
 }
 
 function decode(bytes, charset, source) {
+  if (charset === "US-ASCII" && isAscii(bytes)) return bytes.toString("ascii");
   try {
     const decoded = /^utf-?8$/i.test(charset) ? bytes : execFileSync("iconv", ["-f", charset, "-t", "UTF-8"], {
       input: bytes, stdio: ["pipe", "pipe", "pipe"], maxBuffer: Math.max(1024 * 1024, 4 * bytes.length + 16),
