@@ -98,7 +98,7 @@ class CodexInferenceRouteTests(unittest.TestCase):
         observed = {}
 
         def fake_run(command, cwd, **kwargs):
-            if command[1:] == ["login", "status"]:
+            if command[-2:] == ["login", "status"]:
                 return subprocess.CompletedProcess(command, 0, "Logged in using ChatGPT\n", "")
             observed["command"] = command
             observed["cwd"] = cwd

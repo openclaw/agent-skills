@@ -2872,7 +2872,13 @@ class AutoreviewAuthFallbackTests(unittest.TestCase):
                     AUTOREVIEW.codex_subscription_login_missing(self.repo, "/codex", self.root), expected,
                 )
                 self.assertEqual(out.getvalue() + err.getvalue(), "")
-                self.assertEqual(probe.call_args.args, (["/codex", "login", "status"], self.root))
+                self.assertEqual(probe.call_args.args, ([
+                    "/codex",
+                    "-c",
+                    AUTOREVIEW.codex_reviewer_keyring_backend_flag(),
+                    "login",
+                    "status",
+                ], self.root))
                 kwargs = probe.call_args.kwargs
                 self.assertEqual(
                     kwargs["env"], AUTOREVIEW.safe_engine_env(self.repo, [Path("/codex").parent], engine="codex"),
@@ -3316,7 +3322,7 @@ class AutoreviewAuthFallbackTests(unittest.TestCase):
         args.codex_config = []
         environments = []
 
-        def login_missing(_repo, _codex_bin, _cwd, *, env=None):
+        def login_missing(_repo, _codex_bin, _cwd, *, env=None, auth_flags=()):
             environments.append(env)
             return True
 
@@ -3499,7 +3505,6 @@ class AutoreviewAuthFallbackTests(unittest.TestCase):
         environment_key: str | None = None,
         policy_unavailable: bool = False,
         managed_provider_owns_auth: bool = False,
-        secret_auth_storage: bool | None = None,
     ):
         if configured:
             self.configure_provider()
@@ -3507,12 +3512,7 @@ class AutoreviewAuthFallbackTests(unittest.TestCase):
             config_path.write_text(
                 f'cli_auth_credentials_store = "{credential_store}"\n'
                 + (f'forced_login_method = "{forced_login_method}"\n' if forced_login_method else "")
-                + config_path.read_text()
-                + (
-                    "[features]\n"
-                    f"secret_auth_storage = {str(secret_auth_storage).lower()}\n"
-                    if secret_auth_storage is not None else ""
-                ),
+                + config_path.read_text(),
             )
         elif forced_login_method:
             (self.home / "config.toml").write_text(
@@ -3531,8 +3531,9 @@ class AutoreviewAuthFallbackTests(unittest.TestCase):
         temporary_paths = []
 
         def run(command, _cwd, **kwargs):
-            if command[1:] == ["login", "status"]:
+            if command[-2:] == ["login", "status"]:
                 self.assertTrue(login_probe_timeout)
+                self.assertIn(AUTOREVIEW.codex_reviewer_keyring_backend_flag(), command)
                 return AUTOREVIEW.TimedOutEngineProcess(command, 124, "", "")
             commands.append(command)
             temporary_paths.extend((
@@ -3764,17 +3765,65 @@ class AutoreviewAuthFallbackTests(unittest.TestCase):
         self.assertNotIn('model_provider="review_api"', commands[0])
         self.assertEqual(notice, "")
 
-    def test_subscription_reviewer_uses_login_probe_keyring_backend(self) -> None:
-        def inspect(command, _env, _attempt):
-            self.assertIn("features.secret_auth_storage=true", command)
+    def test_probe_and_reviewer_keep_existing_encrypted_keyring_account(self) -> None:
+        from skills.autoreview.tests.test_autoreview_hardening import write_executable
 
-        commands, notice, output = self.run_codex_attempts(
-            [], credential_store="keyring", secret_auth_storage=True,
-            inspect_attempt=inspect,
+        (self.home / "config.toml").write_text(
+            'cli_auth_credentials_store = "keyring"\n'
+            "[features]\n"
+            "secret_auth_storage = false\n",
+            encoding="utf-8",
         )
+        (self.home / "encrypted-login").write_text("synthetic", encoding="utf-8")
+        binary = write_executable(
+            self.root / "codex-keyring-fixture.py",
+            r'''#!/usr/bin/env python3
+import os
+from pathlib import Path
+import sys
+
+args = sys.argv[1:]
+home = Path(os.environ["CODEX_HOME"])
+flags = [args[index + 1] for index, value in enumerate(args[:-1]) if value == "-c"]
+setting = next((value for value in flags if value.startswith("features.secret_auth_storage=")), None)
+if setting is None and "--ignore-user-config" not in args:
+    setting = "features.secret_auth_storage=false"
+encrypted = setting != "features.secret_auth_storage=false"
+backend = "encrypted" if encrypted else "direct"
+present = (home / f"{backend}-login").is_file()
+kind = "login" if args[-2:] == ["login", "status"] else "exec"
+with (home / "keyring-trace").open("a", encoding="utf-8") as output:
+    output.write(f"{kind}:{backend}:{present}\n")
+if kind == "login":
+    print("Logged in" if present else "Not logged in", file=sys.stderr)
+    raise SystemExit(0 if present else 1)
+if not present:
+    print("Not logged in", file=sys.stderr)
+    raise SystemExit(1)
+output_path = Path(args[args.index("--output-last-message") + 1])
+output_path.write_text("clean", encoding="utf-8")
+''',
+        )
+        with mock.patch.object(sys, "argv", [
+            "autoreview", "--no-web-search", "--codex-no-fallback",
+            "--codex-bin", str(binary), "--model", "proof-model",
+            "--engine-timeout-seconds", "30",
+        ]):
+            args = AUTOREVIEW.reviewer_args(AUTOREVIEW.parse_args())[0]
+        with (
+            mock.patch.object(AUTOREVIEW, "ensure_codex_isolation_supported"),
+            mock.patch.object(
+                AUTOREVIEW,
+                "codex_reviewer_keyring_backend_flag",
+                return_value="features.secret_auth_storage=true",
+            ),
+        ):
+            output = AUTOREVIEW.run_codex(args, self.repo, "same review input")
         self.assertEqual(output, "clean")
-        self.assertEqual(len(commands), 1)
-        self.assertEqual(notice, "")
+        self.assertEqual(
+            (self.home / "keyring-trace").read_text(encoding="utf-8").splitlines(),
+            ["login:encrypted:True", "exec:encrypted:True"],
+        )
 
     def test_login_probe_timeout_keeps_subscription_first(self) -> None:
         commands, notice, output = self.run_codex_attempts(

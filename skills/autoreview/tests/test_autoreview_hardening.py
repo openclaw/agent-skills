@@ -8826,7 +8826,14 @@ os.execv(target, [str(target), *sys.argv[1:]])
             ]
             self.assertEqual(len(run_invocations), len(probe_invocations) + 2)
             self.assertEqual(run_invocations[0]["argv"], ["--version"])
-            self.assertEqual(run_invocations[-2]["argv"], ["login", "status"])
+            self.assertEqual(run_invocations[-2]["argv"], [
+                "-c",
+                'cli_auth_credentials_store="file"',
+                "-c",
+                "features.secret_auth_storage=false",
+                "login",
+                "status",
+            ])
             self.assertIn("exec", run_invocations[-1]["argv"])
 
             def normalized_runtime_env(invocation: dict[str, object]) -> dict[str, str]:
