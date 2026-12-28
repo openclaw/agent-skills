@@ -15,6 +15,11 @@ SSH, no polling.
 
 Resolve `HANDOFF_SKILL_DIR` to the directory containing this `SKILL.md`.
 Invoke that installation without changing the consumer's working directory.
+On Linux, a relocated installation under non-UTF-8 directory names uses
+`/proc/self/fd` to load its scripts and data. Use a UTF-8 installation
+path if procfs is unavailable.
+
+## Requirements
 
 Run the installed helper with Bash and Node.js 22 or newer on the same
 POSIX system. On Windows, use a Linux installation inside WSL with its own

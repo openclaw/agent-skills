@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import {
-  copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync,
+  copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, renameSync, rmSync,
   statSync, symlinkSync, unlinkSync, writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
@@ -539,6 +539,47 @@ for (const track of tracks) {
     });
 
     if (process.platform === "linux") {
+      await t.test("loads a relocated install under a legacy-encoded directory", t => {
+        const { root, work, bin, binary, profile, config, invoke, calls } = fixture(t, track);
+        const locale = installedLocale(root, latin1);
+        if (!locale) return t.skip("no installed or buildable Latin-1 locale");
+        const env = { ...locale, PYTHONUTF8: "0", OPENCLAW_HANDOFF_PROFILE_DIR: relative(work, profile),
+          OPENCLAW_HANDOFF_CLI: relative(work, join(bin, "openclaw fixture")),
+          OPENCLAW_HANDOFF_CLOUDFLARED: relative(work, binary) };
+        const raw = Buffer.concat([Buffer.from(join(root, "caf")), Buffer.from([0xe9])]);
+        renameSync(join(root, "installed"), raw);
+        const args = ["create", "--label", "Review", "--message-file", "handoff notes.md"];
+        const bash = ["-c", "dir=$(printf 'caf\\351'); exec /bin/bash \"$1/$dir/team-handoff/scripts/team-handoff.sh\" \"${@:2}\"", "relocation", root];
+        const file = join(work, "handoff notes.md");
+        writeFileSync(file, "Ready");
+        const preview = invoke(args, {}, { ...env, PYTHONUTF8: "1" }, [...bash, ...args, "--dry-run"]);
+        assert.equal(preview.status, 0, preview.stderr);
+        assert.equal(JSON.parse(preview.stdout).message, "Ready…");
+        assert.equal(calls().length, 0);
+        writeFileSync(file, Buffer.from("café", "latin1"));
+        const latin = invoke(args, accepted, env, [...bash, ...args]);
+        assert.equal(latin.status, 0, latin.stderr);
+        assert.equal(calls().length, 1);
+        assert.equal(JSON.parse(calls()[0].args.at(-1)).message, "café");
+        const other = join(root, "Big5 locale");
+        mkdirSync(other);
+        const mappingLocale = installedLocale(other, big5);
+        if (!mappingLocale) return t.skip("no installed or buildable Big5 locale");
+        const mappingEnv = { ...env, LOCPATH: undefined, ...mappingLocale };
+        writeFileSync(file, Buffer.from("41a1450d0a42", "hex"));
+        const result = invoke(args, accepted, mappingEnv, [...bash, ...args]);
+        assert.equal(result.status, 0, result.stderr);
+        assert.equal(calls().length, 2);
+        const command = calls()[1].args;
+        assert.deepEqual(command.slice(0, 3), ["gateway", "call", "sessions.create"]);
+        assert.deepEqual(JSON.parse(command.at(-1)), { agentId: "main", label: "Review", message: "A•\nB",
+          projectId: "from-env", worktree: true, worktreeBaseRef: "origin/main" });
+        assert.equal(statSync(config).mode & 0o777, 0o600);
+        writeFileSync(file, Buffer.from([0xa1]));
+        assert.equal(invoke(args, accepted, mappingEnv, [...bash, ...args]).status, 1);
+        assert.equal(calls().length, 2);
+      });
+
       await t.test("opens raw pathname bytes separately from UTF-8 handoff content", t => {
         const { launcher, invoke } = fixture(t, track);
         const args = ["-c", "file=$(printf 'caf\\351.md'); printf 'valid' > \"$file\"; exec /bin/bash \"$1\" create --label ascii --message-file \"$file\" --dry-run", "raw-path", launcher];

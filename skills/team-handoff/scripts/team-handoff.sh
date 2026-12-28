@@ -59,7 +59,15 @@ ensure_profile() {
     bin="${CLOUDFLARED:-$(command -v cloudflared || true)}"
     [ -n "$bin" ] || { echo "cloudflared not found; install it or set OPENCLAW_HANDOFF_CLOUDFLARED" >&2; return 2; }
   fi
-  printf '%s\0%s' "$config" "$bin" | node "$handoff_helper" profile "$URL" "$(ws_url)" || return 2
+  printf '%s\0%s' "$config" "$bin" | run_helper profile "$URL" "$(ws_url)" || return 2
+}
+
+run_helper() {
+  if [[ "$helper_dir" = bytes:* ]]; then
+    node --preserve-symlinks --preserve-symlinks-main /proc/self/fd/8/team-handoff.mjs "$@" 8<"${helper_dir#bytes:}"
+  else
+    node "${helper_dir}team-handoff.mjs" "$@"
+  fi
 }
 
 remote_word() {
@@ -174,22 +182,24 @@ case "$cmd" in
       echo "Team Handoff requires Node.js 22 or newer. Install Node.js on the local Bash PATH and retry." >&2
       exit 2
     fi
-    launcher="${BASH_SOURCE[0]}"
-    [[ "$launcher" = /* ]] || launcher="./$launcher"
-    if [[ -L "$launcher" ]]; then
-      launcher="$(printf '%s' "$launcher" | node -e '
-        const fs = require("node:fs");
-        process.stdout.write(fs.realpathSync.native(fs.readFileSync(0), { encoding: "buffer" }));
-      ')"
+    helper_dir="$(printf '%s' "${BASH_SOURCE[0]}" | node -e '
+      const fs = require("node:fs");
+      const script = fs.realpathSync.native(fs.readFileSync(0), { encoding: "buffer" });
+      const dir = script.subarray(0, script.lastIndexOf(0x2f) + 1);
+      if (!require("node:buffer").isUtf8(dir)) process.stdout.write("bytes:");
+      process.stdout.write(dir);
+    ')"
+    if [[ "$helper_dir" = bytes:* && ! -d /proc/self/fd ]]; then
+      echo "This installation path contains non-UTF-8 bytes. Move Team Handoff to a UTF-8 path." >&2
+      exit 2
     fi
-    handoff_helper="${launcher%/*}/team-handoff.mjs"
     ;;
 esac
 
 case "$cmd" in
   probe)
     out="$(gateway_call "$via" health '{}')" || { printf '%s\n' "$out" >&2; exit 1; }
-    printf '%s' "$out" | node "$handoff_helper" probe
+    printf '%s' "$out" | run_helper probe
     ;;
   create)
     [ -n "$label" ] && [ -n "$message_file" ] || { usage; exit 2; }
@@ -197,23 +207,23 @@ case "$cmd" in
     [ -f "$message_file" ] || { echo "no such message file: $message_file" >&2; exit 2; }
     charset="$(message_charset)"
     params="$(printf '%s\0' "$agent" "$project" "$label" "$name" "$base" |
-      node "$handoff_helper" create-params "$dry" "$charset" "$message_file" 3< "$message_file")"
+      run_helper create-params "$dry" "$charset" "$message_file" 3< "$message_file")"
     if [ "$dry" = 1 ]; then printf '%s\n' "$params"; exit 0; fi
     [ "$via" = ssh ] || require_url
     out="$(gateway_call "$via" sessions.create "$params")" || { printf '%s\n' "$out" >&2; exit 1; }
-    printf '%s' "$out" | node "$handoff_helper" created "$URL" "$via" "$charset" 3< <(printf '%s\0' "$agent" "$label")
+    printf '%s' "$out" | run_helper created "$URL" "$via" "$charset" 3< <(printf '%s\0' "$agent" "$label")
     ;;
   status)
     key="${positional[0]:-}"; [ -n "$key" ] || { usage; exit 2; }
-    params="$(node "$handoff_helper" status-params "$key")"
+    params="$(run_helper status-params "$key")"
     out="$(gateway_call "$via" chat.history "$params")" || { printf '%s\n' "$out" >&2; exit 1; }
-    printf '%s' "$out" | node "$handoff_helper" status
+    printf '%s' "$out" | run_helper status
     ;;
   archive)
     key="${positional[0]:-}"; sid="${positional[1]:-}"; [ -n "$key" ] && [ -n "$sid" ] || { usage; exit 2; }
-    params="$(node "$handoff_helper" archive-params "$key" "$sid")"
+    params="$(run_helper archive-params "$key" "$sid")"
     out="$(gateway_call "$via" sessions.patch "$params")" || { printf '%s\n' "$out" >&2; exit 1; }
-    printf '%s' "$out" | node "$handoff_helper" archive
+    printf '%s' "$out" | run_helper archive
     ;;
   *) usage; exit 2 ;;
 esac
