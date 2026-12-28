@@ -4216,6 +4216,7 @@ time.sleep(60)
             # Empty homes and an inert CLI keep this process test offline and unauthenticated.
             env = {"PATH": os.environ.get("PATH", os.defpath), "HOME": str(root),
                    "USERPROFILE": str(root), "CODEX_HOME": str(root),
+                   "CODEX_API_KEY": "synthetic-test-credential",
                    # Without OS temp settings, macOS Python chooses shared /tmp
                    # and isolation refuses startup before this test can signal it.
                    "TMPDIR": str(root)}
@@ -6414,6 +6415,8 @@ time.sleep(60)
         old = os.environ.copy()
         with tempfile.TemporaryDirectory() as tempdir:
             repo = init_repo(Path(tempdir))
+            codex_home = Path(tempdir) / "codex-auth"
+            codex_home.mkdir()
             try:
                 os.environ["GIT_DIR"] = "/tmp/unsafe-git-dir"
                 os.environ["GIT_CONFIG_COUNT"] = "99"
@@ -6429,7 +6432,7 @@ time.sleep(60)
                 os.environ["OPENCODE_PERMISSION"] = "allow"
                 os.environ["OPENCODE_AUTO_SHARE"] = "1"
                 os.environ["COPILOT_ALLOW_ALL"] = "1"
-                os.environ["CODEX_HOME"] = "/tmp/codex-auth"
+                os.environ["CODEX_HOME"] = str(codex_home)
                 os.environ["DBUS_SESSION_BUS_ADDRESS"] = "unix:path=/run/user/1000/bus"
                 os.environ["XDG_RUNTIME_DIR"] = "/run/user/1000"
                 os.environ["CLAUDE_CONFIG_DIR"] = "/tmp/claude-auth"
@@ -6489,7 +6492,10 @@ time.sleep(60)
                 self.assertEqual(env["ALL_PROXY"], "socks5://proxy.example.invalid:1080")
                 self.assertEqual(env["DO_NOT_TRACK"], "1")
                 self.assertEqual(env["DISABLE_TELEMETRY"], "1")
-                self.assertEqual(env["CODEX_HOME"], "/tmp/codex-auth")
+                self.assertEqual(
+                    env["CODEX_HOME"],
+                    str(codex_home.resolve()),
+                )
                 if os.name == "nt":
                     self.assertNotIn("DBUS_SESSION_BUS_ADDRESS", env)
                 else:
@@ -7685,6 +7691,24 @@ else:
                 os.environ.clear()
                 os.environ.update(old)
 
+    def test_empty_codex_home_ignores_unavailable_platform_home(self) -> None:
+        old = os.environ.copy()
+        with tempfile.TemporaryDirectory() as tempdir:
+            repo = init_repo(Path(tempdir))
+            try:
+                os.environ["CODEX_HOME"] = ""
+                with mock.patch.object(
+                    Path,
+                    "home",
+                    side_effect=RuntimeError("unavailable platform home"),
+                ):
+                    self.assertIsNone(
+                        self.helper["codex_source_home"](repo)
+                    )
+            finally:
+                os.environ.clear()
+                os.environ.update(old)
+
     @unittest.skipIf(os.name == "nt", "POSIX shared scratch roots")
     def test_codex_rejects_shared_scratch_before_runtime_setup(self) -> None:
         with tempfile.TemporaryDirectory() as tempdir:
@@ -8701,7 +8725,7 @@ os.execv(target, [str(target), *sys.argv[1:]])
             self.assertFalse(invocations.exists())
 
     @unittest.skipIf(os.name == "nt", "the fake executable is POSIX-only")
-    def test_codex_probe_matches_run_environment_without_mutating_auth(self) -> None:
+    def test_codex_probe_uses_source_auth_status_and_run_isolation(self) -> None:
         with tempfile.TemporaryDirectory() as tempdir:
             root = Path(tempdir)
             repo = init_repo(root)
@@ -8720,10 +8744,15 @@ os.execv(target, [str(target), *sys.argv[1:]])
                 '{"token":"test-token-placeholder"}',
                 encoding="utf-8",
             )
-            (source_home / "config.toml").write_text(
+            source_config = source_home / "config.toml"
+            source_config.write_text(
+                'chatgpt_base_url = "http://127.0.0.1:9/interactive-only"\n'
                 'cli_auth_credentials_store = "file"\n',
                 encoding="utf-8",
             )
+            source_cache = source_home / "cache" / "sentinel"
+            source_cache.parent.mkdir()
+            source_cache.write_bytes(b"unchanged")
             invocations = root / "codex-invocations.jsonl"
             record = root / "codex-record.json"
             env = os.environ.copy()
@@ -8736,6 +8765,11 @@ os.execv(target, [str(target), *sys.argv[1:]])
             )
             auth_before = source_auth.read_bytes()
             links_before = source_auth.stat().st_nlink
+            source_files_before = {
+                path.relative_to(source_home): path.read_bytes()
+                for path in source_home.rglob("*")
+                if path.is_file()
+            }
 
             dry_run = subprocess.run(
                 [
@@ -8760,6 +8794,14 @@ os.execv(target, [str(target), *sys.argv[1:]])
             self.assertRegex(dry_run.stdout, r"engine check: codex[^\n]* OK\b")
             self.assertEqual(source_auth.read_bytes(), auth_before)
             self.assertEqual(source_auth.stat().st_nlink, links_before)
+            self.assertEqual(
+                {
+                    path.relative_to(source_home): path.read_bytes()
+                    for path in source_home.rglob("*")
+                    if path.is_file()
+                },
+                source_files_before,
+            )
             probe_invocations = [
                 json.loads(line)
                 for line in invocations.read_text(encoding="utf-8").splitlines()
@@ -8794,9 +8836,35 @@ os.execv(target, [str(target), *sys.argv[1:]])
                 json.loads(line)
                 for line in invocations.read_text(encoding="utf-8").splitlines()
             ]
-            self.assertEqual(len(run_invocations), len(probe_invocations) + 1)
+            self.assertEqual(len(run_invocations), len(probe_invocations) + 2)
             self.assertEqual(run_invocations[0]["argv"], ["--version"])
+            login_argv = run_invocations[-2]["argv"]
+            self.assertEqual(login_argv[:7], [
+                "-c",
+                'cli_auth_credentials_store="file"',
+                "-c",
+                'model_provider="openai"',
+                "-c",
+                "project_root_markers=[]",
+                "-c",
+            ])
+            self.assertRegex(
+                login_argv[7],
+                r'^projects=\{".+"=\{trust_level="untrusted"\}\}$',
+            )
+            self.assertEqual(login_argv[8:], [
+                "-c",
+                'cli_auth_credentials_store="file"',
+                "-c",
+                "features.secret_auth_storage=false",
+                "login",
+                "status",
+            ])
             self.assertIn("exec", run_invocations[-1]["argv"])
+            self.assertFalse(any(
+                "app-server" in invocation["argv"]
+                for invocation in run_invocations
+            ))
 
             def normalized_runtime_env(invocation: dict[str, object]) -> dict[str, str]:
                 selected = invocation["env"]
@@ -8818,11 +8886,23 @@ os.execv(target, [str(target), *sys.argv[1:]])
                 normalized["PATH"] = str(selected["PATH"])
                 return normalized
 
-            for invocation in [*probe_invocations, *run_invocations]:
+            isolated_invocations = [
+                *probe_invocations,
+                *run_invocations,
+            ]
+            for invocation in isolated_invocations:
+                normalized = normalized_runtime_env(invocation)
+                if invocation is run_invocations[-2]:
+                    self.assertEqual(normalized["CODEX_HOME"], "probe-codex-home")
+                    normalized["CODEX_HOME"] = "codex-home"
                 self.assertEqual(
                     normalized_runtime_env(probe_invocations[0]),
-                    normalized_runtime_env(invocation),
+                    normalized,
                 )
+            source_status_env = run_invocations[-2]["env"]
+            self.assertIsInstance(source_status_env, dict)
+            self.assertNotEqual(source_status_env["CODEX_HOME"], str(source_home))
+            self.assertIsNotNone(source_status_env["XDG_CACHE_HOME"])
 
     @unittest.skipIf(os.name == "nt", "the fake executable is POSIX-only")
     def test_dry_run_flag_exits_zero_when_bundle_and_engine_resolve(self) -> None:

@@ -69,14 +69,37 @@ See [GPT-6.1 Sol](https://developers.openai.com/api/docs/models/gpt-6.1-sol),
 and [Codex reasoning modes](https://learn.chatgpt.com/docs/models#know-when-to-use-max-or-ultra).
 
 Default: ChatGPT subscription; preserve only user authentication settings.
+Before a non-explicit Codex route starts, AutoReview runs the CLI's bounded
+`login status` check. A confirmed missing subscription login selects the valid
+configured provider. Without that provider or a supported API credential in the
+review environment, AutoReview reports `reviewer_unavailable` before it sends the
+prompt. A failed, unsupported or timed-out status check leaves authentication
+unknown and starts the selected route. An explicit provider skips this check.
+An operator login-method setting is projected only when managed policy permits
+that method; disagreements defer to native Codex. A managed policy that permits
+both API and ChatGPT login keeps the operator's selection eligible for the
+bounded check and provider fallback. The file probe uses a private copy.
+On Windows Python older than 3.11.10, where mode `0700` does not install a private
+directory ACL, AutoReview skips the copy and starts the selected native route.
+AutoReview likewise skips the copy on Python 3.12 before 3.12.4. Existing
+credential paths that cannot be safely staged, including symlinks, also remain
+on the selected native route.
 File authentication requires permission to create a symlink in the private
 runtime home (on Windows, enable Developer Mode or grant symlink permission).
 The link lets Codex atomically save sign-ins and refreshed credentials to the
 operator's original file. If creating it fails, review stops; hard links and
-credential copies cannot preserve that behavior. Keyring and `auto` stores keep
-their existing behavior. This does not remove hard links left by older interrupted
-reviews; remove only the stale review's runtime directory after verifying it is
-no longer in use.
+credential copies cannot preserve that behavior. A managed `auto` upgrade keeps
+a regular existing file account on this isolated file route when the effective
+login policy permits it. Other `auto` states retain native keyring selection.
+On Windows, an excluded file API account is protected from native forced logout
+even when provider fallback is disabled. Static provider selection also defers
+when workspace policy is present or credential JSON is not UTF-8. It includes
+an ordinary system credential-store default after managed and operator settings.
+This does not remove hard links left by older interrupted reviews; remove only
+the stale review's runtime directory after verifying it is no longer in use.
+The isolated native route pins Codex's built-in OpenAI provider after user config
+is ignored. On Windows it retains only the unselected fallback provider's name,
+not its endpoint or authentication helper, when Codex still validates that table.
 Live authentication failure → stop attempt fast; retry pass once on operator's
 validated configured named command-auth route, including context + catalogue.
 The subscription refusing a model for ChatGPT sign-in (`not supported when using

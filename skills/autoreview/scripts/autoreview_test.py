@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import argparse
 import base64
+import concurrent.futures
 import contextlib
 import copy
 import hashlib
@@ -12,6 +13,7 @@ import itertools
 import json
 import os
 import runpy
+import socket
 import stat
 import subprocess
 import sys
@@ -54,6 +56,16 @@ DRAFT_REPORT = {
     "overall_explanation": "draft",
     "overall_confidence": 0.2,
 }
+
+
+def write_executable(path: Path, text: str) -> Path:
+    path.write_text(text, encoding="utf-8")
+    path.chmod(0o755)
+    if os.name != "nt":
+        return path
+    wrapper = path.with_name(f"{path.name}.cmd")
+    wrapper.write_text(f'@echo off\r\n"{sys.executable}" "{path}" %*\r\n', encoding="utf-8")
+    return wrapper
 
 
 class AutoreviewVersionTests(unittest.TestCase):
@@ -1970,6 +1982,13 @@ class AutoreviewExecutableDiscoveryTests(unittest.TestCase):
 
 
 class AutoreviewCompatibilityTests(unittest.TestCase):
+    def setUp(self) -> None:
+        login_probe = mock.patch.object(
+            AUTOREVIEW, "codex_subscription_login_missing", return_value=False,
+        )
+        login_probe.start()
+        self.addCleanup(login_probe.stop)
+
     def test_codex_web_search_selection_reaches_native_command(self) -> None:
         for flags, enabled in (([], True), (["--no-web-search"], False)):
             with self.subTest(enabled=enabled), mock.patch.dict(os.environ, {}, clear=True), \
@@ -2618,11 +2637,48 @@ class AutoreviewAuthFallbackTests(unittest.TestCase):
         (self.home / "config.toml").write_text(
             'model_provider = "review_api"\n'
             '[model_providers.review_api]\n'
+            'name = "Review API"\n'
             f'base_url = {json.dumps(base_url)}\n'
             f'{extra}'
             '[model_providers.review_api.auth]\n'
             f'command = {json.dumps(sys.executable)}\n',
         )
+
+    def test_probe_auth_skips_windows_without_private_directory_mode(self) -> None:
+        source = self.home / "auth.json"
+        source.write_bytes(b'{"auth_mode":"chatgpt"}')
+        for version in ((3, 11, 9), (3, 12, 0), (3, 12, 3)):
+            with self.subTest(version=version):
+                destination = self.root / ("probe-codex-home-" + "-".join(map(str, version)))
+                with mock.patch.object(AUTOREVIEW.os, "name", "nt"), mock.patch.object(
+                    AUTOREVIEW.sys, "version_info", version,
+                ):
+                    self.assertFalse(AUTOREVIEW.prepare_codex_probe_auth(source, destination))
+                self.assertFalse(destination.exists())
+
+    def test_probe_auth_stages_windows_with_private_directory_mode(self) -> None:
+        source = self.home / "auth.json"
+        source.write_bytes(b'{"auth_mode":"chatgpt"}')
+        for version in ((3, 11, 10), (3, 12, 4), (3, 13, 0)):
+            with self.subTest(version=version):
+                destination = self.root / ("probe-codex-home-" + "-".join(map(str, version)))
+                with mock.patch.object(AUTOREVIEW.os, "name", "nt"), mock.patch.object(
+                    AUTOREVIEW.sys, "version_info", version,
+                ):
+                    self.assertTrue(AUTOREVIEW.prepare_codex_probe_auth(source, destination))
+                self.assertEqual((destination / "auth.json").read_bytes(), source.read_bytes())
+
+    @unittest.skipIf(os.name == "nt", "POSIX mode assertion")
+    def test_probe_auth_stages_into_private_directory(self) -> None:
+        source = self.home / "auth.json"
+        source.write_bytes(b'{"auth_mode":"chatgpt"}')
+        destination = self.root / "probe-codex-home"
+        self.assertTrue(AUTOREVIEW.prepare_codex_probe_auth(source, destination))
+        self.assertEqual(stat.S_IMODE(destination.stat().st_mode), 0o700)
+        self.assertEqual(
+            stat.S_IMODE((destination / "auth.json").stat().st_mode), 0o600,
+        )
+        self.assertEqual((destination / "auth.json").read_bytes(), source.read_bytes())
 
     def test_route_projects_websocket_transport_and_rejects_non_boolean(self) -> None:
         self.configure_provider(extra="supports_websockets = true\n")
@@ -2847,14 +2903,15 @@ class AutoreviewAuthFallbackTests(unittest.TestCase):
     def test_login_probe_uses_filtered_operator_environment_and_captures_output(self) -> None:
         for returncode, stdout, stderr, expected in (
             (1, "", "Not logged in\n", True),
-            (0, "Not logged in\n", "", True),
-            (1, "", "", True),
+            (0, "Not logged in\n", "", False),
+            (1, "", "", False),
+            (1, "", "Not logged in; retry later\n", False),
             (0, "", "Logged in using ChatGPT\n", False),
             (1, "", "Error loading configuration PRIVATE_SENTINEL", False),
             (2, "", "", False),
         ):
             with self.subTest(returncode=returncode, stdout=stdout, stderr=stderr), \
-                    mock.patch.object(AUTOREVIEW.subprocess, "run", return_value=subprocess.CompletedProcess(
+                    mock.patch.object(AUTOREVIEW, "run_with_heartbeat", return_value=subprocess.CompletedProcess(
                         [], returncode, stdout, stderr,
                     )) as probe, contextlib.redirect_stdout(io.StringIO()) as out, \
                     contextlib.redirect_stderr(io.StringIO()) as err:
@@ -2862,16 +2919,726 @@ class AutoreviewAuthFallbackTests(unittest.TestCase):
                     AUTOREVIEW.codex_subscription_login_missing(self.repo, "/codex", self.root), expected,
                 )
                 self.assertEqual(out.getvalue() + err.getvalue(), "")
-                self.assertEqual(probe.call_args.args, (["/codex", "login", "status"],))
+                self.assertEqual(probe.call_args.args, ([
+                    "/codex",
+                    "-c",
+                    "project_root_markers=[]",
+                    "-c",
+                    AUTOREVIEW.codex_untrusted_project_flag(self.root),
+                    "-c",
+                    'cli_auth_credentials_store="file"',
+                    "-c",
+                    AUTOREVIEW.codex_reviewer_keyring_backend_flag(),
+                    "login",
+                    "status",
+                ], self.root))
                 kwargs = probe.call_args.kwargs
-                self.assertEqual(kwargs["cwd"], self.root)
                 self.assertEqual(
                     kwargs["env"], AUTOREVIEW.safe_engine_env(self.repo, [Path("/codex").parent], engine="codex"),
                 )
-                self.assertEqual(kwargs["timeout"], 10)
-                self.assertEqual(kwargs["stdin"], subprocess.DEVNULL)
-                self.assertEqual(kwargs["stdout"], subprocess.PIPE)
-                self.assertEqual(kwargs["stderr"], subprocess.PIPE)
+                self.assertEqual(kwargs["input_text"], "")
+                self.assertEqual(kwargs["max_runtime_seconds"], 10)
+                self.assertEqual(
+                    kwargs["max_capture_bytes"],
+                    AUTOREVIEW.AUTH_STATUS_MAX_OUTPUT_BYTES,
+                )
+                self.assertIsNotNone(kwargs["stop_on_output"])
+
+    def test_login_probe_skips_credentials_that_can_authenticate_remotely(self) -> None:
+        auth_path = self.home / "auth.json"
+        unsafe_accounts = (
+            {"auth_mode": "personalAccessToken", "personal_access_token": "synthetic"},
+            {"auth_mode": "apikey", "OPENAI_API_KEY": "synthetic"},
+            {"auth_mode": "headers"},
+            {"auth_mode": ["chatgpt"]},
+            {"auth_mode": {"kind": "chatgpt"}},
+            {"auth_mode": "agentIdentity", "agent_identity": {"token": "synthetic"}},
+            {"auth_mode": "bedrockApiKey", "bedrock_api_key": "synthetic"},
+            {"auth_mode": "bedrockAccessKeys", "bedrock_access_keys": {"key": "synthetic"}},
+        )
+        for account in unsafe_accounts:
+            with self.subTest(mode=account["auth_mode"]):
+                auth_path.write_text(json.dumps(account), encoding="utf-8")
+                with mock.patch.object(AUTOREVIEW, "run_auth_status_probe") as probe:
+                    self.assertFalse(AUTOREVIEW.codex_subscription_login_missing(
+                        self.repo, "/codex", self.root,
+                    ))
+                probe.assert_not_called()
+        auth_path.write_text(json.dumps({
+            "auth_mode": "chatgpt",
+            "tokens": {"access_token": "synthetic"},
+        }), encoding="utf-8")
+        with mock.patch.object(
+            AUTOREVIEW, "run_auth_status_probe",
+            return_value=subprocess.CompletedProcess([], 1, "", "Not logged in\n"),
+        ) as probe:
+            self.assertTrue(AUTOREVIEW.codex_subscription_login_missing(
+                self.repo, "/codex", self.root,
+            ))
+        probe.assert_called_once()
+        auth_path.write_bytes(b"\xff")
+        with mock.patch.object(AUTOREVIEW, "run_auth_status_probe") as probe:
+            self.assertFalse(AUTOREVIEW.codex_subscription_login_missing(
+                self.repo, "/codex", self.root,
+            ))
+        probe.assert_not_called()
+
+    def test_login_probe_checks_file_api_key_only_when_policy_excludes_it(self) -> None:
+        auth_path = self.home / "auth.json"
+        accounts = (
+            {"auth_mode": "apikey", "OPENAI_API_KEY": "synthetic"},
+            {"OPENAI_API_KEY": "synthetic"},
+        )
+        excluded_policies = (
+            (AUTOREVIEW.CodexSystemAuthPolicy(
+                False, False, api_login_allowed=False,
+            ), ()),
+            (AUTOREVIEW.CodexSystemAuthPolicy(False, False), (
+                "-c", 'forced_login_method="chatgpt"',
+            )),
+        )
+        for account in accounts:
+            auth_path.write_text(json.dumps(account), encoding="utf-8")
+            for policy, auth_flags in excluded_policies:
+                with self.subTest(account=account, policy=policy, auth_flags=auth_flags), \
+                        mock.patch.object(
+                            AUTOREVIEW, "codex_system_auth_policy", return_value=policy,
+                        ), mock.patch.object(
+                            AUTOREVIEW, "run_auth_status_probe",
+                            return_value=subprocess.CompletedProcess(
+                                [], 1, "", "Not logged in\n",
+                            ),
+                        ) as probe:
+                    self.assertTrue(AUTOREVIEW.codex_subscription_login_missing(
+                        self.repo, "/codex", self.root, auth_flags=auth_flags,
+                    ))
+                probe.assert_called_once()
+            permitted_both_policy = AUTOREVIEW.CodexSystemAuthPolicy(
+                False, False, api_login_allowed=True,
+                chatgpt_login_allowed=True,
+            )
+            with self.subTest(account=account, policy="permitted-both"), \
+                    mock.patch.object(
+                        AUTOREVIEW, "codex_system_auth_policy",
+                        return_value=permitted_both_policy,
+                    ), mock.patch.object(
+                        AUTOREVIEW, "run_auth_status_probe",
+                        return_value=subprocess.CompletedProcess(
+                            [], 1, "", "Not logged in\n",
+                        ),
+                    ) as probe:
+                self.assertTrue(AUTOREVIEW.codex_subscription_login_missing(
+                    self.repo, "/codex", self.root,
+                    auth_flags=("-c", 'forced_login_method="chatgpt"'),
+                ))
+            probe.assert_called_once()
+            conflicting_policy = AUTOREVIEW.CodexSystemAuthPolicy(
+                False, False, api_login_allowed=False,
+            )
+            with self.subTest(account=account, policy="conflicting"), \
+                    mock.patch.object(
+                        AUTOREVIEW, "codex_system_auth_policy",
+                        return_value=conflicting_policy,
+                    ), mock.patch.object(AUTOREVIEW, "run_auth_status_probe") as probe:
+                self.assertFalse(AUTOREVIEW.codex_subscription_login_missing(
+                    self.repo, "/codex", self.root,
+                    auth_flags=("-c", 'forced_login_method="api"'),
+                ))
+            probe.assert_not_called()
+
+    def test_deeply_nested_file_auth_is_unknown(self) -> None:
+        auth_path = self.home / "auth.json"
+        auth_path.write_text(
+            '{"nested":' + "[" * 2_000 + "0" + "]" * 2_000 + "}",
+            encoding="utf-8",
+        )
+        with mock.patch.object(
+            AUTOREVIEW.json, "loads", side_effect=RecursionError,
+        ), mock.patch.object(AUTOREVIEW, "run_auth_status_probe") as probe:
+            self.assertFalse(AUTOREVIEW.codex_subscription_login_missing(
+                self.repo, "/codex", self.root,
+            ))
+            probe.assert_not_called()
+            self.assertIsNone(AUTOREVIEW.codex_file_auth_source(self.repo))
+
+    def test_login_probe_forces_verified_file_store_on_actual_command(self) -> None:
+        (self.home / "config.toml").write_text(
+            'cli_auth_credentials_store = "file"\n', encoding="utf-8",
+        )
+        with mock.patch.object(
+            AUTOREVIEW, "run_auth_status_probe",
+            return_value=subprocess.CompletedProcess([], 1, "", "Not logged in\n"),
+        ) as probe:
+            self.assertTrue(AUTOREVIEW.codex_subscription_login_missing(
+                self.repo, "/codex", self.root,
+                auth_flags=("-c", 'forced_login_method="chatgpt"'),
+            ))
+        command = probe.call_args.args[0]
+        self.assertIn('cli_auth_credentials_store="file"', command)
+        self.assertGreater(
+            command.index('cli_auth_credentials_store="file"'),
+            command.index('forced_login_method="chatgpt"'),
+        )
+
+    def test_operator_file_store_overrides_nonfile_system_default(self) -> None:
+        (self.home / "config.toml").write_text(
+            'cli_auth_credentials_store = "file"\n', encoding="utf-8",
+        )
+        (self.home / "auth.json").write_text(
+            '{"auth_mode":"apikey","OPENAI_API_KEY":"synthetic"}',
+            encoding="utf-8",
+        )
+        policy = AUTOREVIEW.CodexSystemAuthPolicy(
+            True, False, nonfile_credential_store=True,
+            api_login_allowed=True, chatgpt_login_allowed=True,
+        )
+        flags = ("-c", 'forced_login_method="chatgpt"')
+        with mock.patch.object(
+            AUTOREVIEW, "codex_system_auth_policy", return_value=policy,
+        ), mock.patch.object(
+            AUTOREVIEW, "run_auth_status_probe",
+            return_value=subprocess.CompletedProcess([], 1, "", "Not logged in\n"),
+        ) as probe:
+            self.assertTrue(AUTOREVIEW.codex_subscription_login_missing(
+                self.repo, "/codex", self.root, auth_flags=flags,
+            ))
+        probe.assert_called_once()
+        self.assertTrue(AUTOREVIEW.codex_file_api_login_definitely_excluded(
+            self.repo, policy=policy, auth_flags=flags,
+        ))
+
+    def test_static_file_fallback_defers_workspace_and_encoding_unknowns(self) -> None:
+        config_path = self.home / "config.toml"
+        auth_path = self.home / "auth.json"
+        config_path.write_text(
+            'cli_auth_credentials_store = "file"\n', encoding="utf-8",
+        )
+        account = '{"auth_mode":"apikey","OPENAI_API_KEY":"synthetic"}'
+        auth_path.write_text(account, encoding="utf-8")
+        flags = ("-c", 'forced_login_method="chatgpt"')
+        policy = AUTOREVIEW.CodexSystemAuthPolicy(
+            False, False, api_login_allowed=True,
+            chatgpt_login_allowed=True, workspace_restrictions_present=True,
+        )
+        self.assertFalse(AUTOREVIEW.codex_file_api_login_definitely_excluded(
+            self.repo, policy=policy, auth_flags=flags,
+        ))
+        policy = policy._replace(workspace_restrictions_present=False)
+        self.assertFalse(AUTOREVIEW.codex_file_api_login_definitely_excluded(
+            self.repo, policy=policy,
+            auth_flags=(*flags, "-c", 'forced_chatgpt_workspace_id="other"'),
+        ))
+        config_path.write_text(
+            'cli_auth_credentials_store = "file"\n'
+            'forced_chatgpt_workspace_id = "other"\n',
+            encoding="utf-8",
+        )
+        self.assertFalse(AUTOREVIEW.codex_file_api_login_definitely_excluded(
+            self.repo, policy=policy, auth_flags=flags,
+        ))
+        config_path.write_text(
+            'cli_auth_credentials_store = "file"\n', encoding="utf-8",
+        )
+        auth_path.write_bytes(account.encode("utf-16"))
+        self.assertIsNone(AUTOREVIEW.codex_file_auth_source(self.repo))
+        self.assertFalse(AUTOREVIEW.codex_file_api_login_definitely_excluded(
+            self.repo, policy=policy, auth_flags=flags,
+        ))
+
+    def test_login_probe_skips_non_file_credential_stores(self) -> None:
+        env = AUTOREVIEW.safe_engine_env(
+            self.repo, [Path("/codex").parent], engine="codex",
+        )
+        for store in ("auto", "keyring", "ephemeral"):
+            with self.subTest(store=store), mock.patch.object(
+                AUTOREVIEW, "codex_system_auth_policy",
+                return_value=AUTOREVIEW.CodexSystemAuthPolicy(
+                    False, False, managed_credential_store=store,
+                ),
+            ), mock.patch.object(AUTOREVIEW, "run_auth_status_probe") as probe:
+                self.assertFalse(AUTOREVIEW.codex_subscription_login_missing(
+                    self.repo, "/codex", self.root, env=env,
+                ))
+                probe.assert_not_called()
+        with mock.patch.object(
+            AUTOREVIEW, "codex_system_auth_policy",
+            return_value=AUTOREVIEW.CodexSystemAuthPolicy(False, False),
+        ):
+            self.assertFalse(AUTOREVIEW.codex_login_probe_is_local_only(
+                self.repo,
+                policy=AUTOREVIEW.CodexSystemAuthPolicy(False, False),
+                env=env,
+                auth_flags=["-c", 'cli_auth_credentials_store="auto"'],
+            ))
+
+    def test_login_probe_output_limit_terminates_process(self) -> None:
+        script = (
+            "import sys,time; "
+            f"sys.stdout.write('x' * {AUTOREVIEW.AUTH_STATUS_MAX_OUTPUT_BYTES + 1}); "
+            "sys.stdout.flush(); time.sleep(30)"
+        )
+        started = time.monotonic()
+        result = AUTOREVIEW.run_auth_status_probe(
+            [sys.executable, "-c", script], self.root,
+            env=os.environ.copy(), label="bounded login status",
+        )
+        self.assertIsNotNone(result)
+        self.assertLess(time.monotonic() - started, 5)
+        self.assertEqual(result.returncode, 1)
+        self.assertEqual(len(result.stdout), AUTOREVIEW.AUTH_STATUS_MAX_OUTPUT_BYTES)
+        self.assertEqual(result.stderr, "\nauth status output limit exceeded")
+        self.assertFalse(AUTOREVIEW._OWNED_PROCESSES)
+
+    def test_system_config_controls_probe_backend_and_provider_eligibility(self) -> None:
+        system_config = self.root / "system-config.toml"
+        system_requirements = self.root / "requirements.toml"
+        legacy_config = self.root / "managed-config.toml"
+        with (
+            mock.patch.object(AUTOREVIEW, "codex_system_config_path", return_value=system_config),
+            mock.patch.object(
+                AUTOREVIEW, "codex_system_requirements_path", return_value=system_requirements,
+            ),
+            mock.patch.object(
+                AUTOREVIEW, "codex_legacy_managed_config_path", return_value=legacy_config,
+            ),
+            mock.patch.object(
+                AUTOREVIEW, "codex_macos_managed_layers", return_value=(None, None),
+            ) as mdm_config,
+        ):
+            self.assertEqual(
+                AUTOREVIEW.codex_system_auth_policy(),
+                AUTOREVIEW.CodexSystemAuthPolicy(os.name == "nt", False),
+            )
+            system_config.write_text(
+                'cli_auth_credentials_store = "file"\n',
+                encoding="utf-8",
+            )
+            self.assertEqual(
+                AUTOREVIEW.codex_system_auth_policy(),
+                AUTOREVIEW.CodexSystemAuthPolicy(
+                    os.name == "nt", False,
+                    default_credential_store="file",
+                ),
+            )
+            system_config.write_text(
+                'cli_auth_credentials_store = "keyring"\n',
+                encoding="utf-8",
+            )
+            self.assertEqual(
+                AUTOREVIEW.codex_system_auth_policy(),
+                AUTOREVIEW.CodexSystemAuthPolicy(
+                    os.name == "nt", False,
+                    nonfile_credential_store=True,
+                    default_credential_store="keyring",
+                ),
+            )
+            with mock.patch.object(AUTOREVIEW, "run_auth_status_probe") as probe:
+                self.assertFalse(AUTOREVIEW.codex_subscription_login_missing(
+                    self.repo, "/codex", self.root,
+                ))
+            probe.assert_not_called()
+            system_config.write_text(
+                'model_provider = "gateway"\n'
+                "[features]\n"
+                "secret_auth_storage = false\n",
+                encoding="utf-8",
+            )
+            self.assertEqual(
+                AUTOREVIEW.codex_system_auth_policy(),
+                AUTOREVIEW.CodexSystemAuthPolicy(False, True),
+            )
+            self.assertEqual(
+                AUTOREVIEW.codex_reviewer_keyring_backend_flag(),
+                "features.secret_auth_storage=false",
+            )
+            with mock.patch.object(
+                AUTOREVIEW,
+                "run_auth_status_probe",
+                return_value=subprocess.CompletedProcess([], 1, "", "Not logged in\n"),
+            ) as probe:
+                self.assertTrue(AUTOREVIEW.codex_subscription_login_missing(
+                    self.repo, "/codex", self.root,
+                ))
+            self.assertIn("features.secret_auth_storage=false", probe.call_args.args[0])
+            self.assertTrue(AUTOREVIEW.codex_environment_auth_present(
+                self.repo, env={},
+            ))
+            legacy_config.write_text(
+                'model_provider = "openai"\n'
+                'cli_auth_credentials_store = "keyring"\n'
+                "[features]\n"
+                "secret_auth_storage = true\n",
+                encoding="utf-8",
+            )
+            self.assertEqual(
+                AUTOREVIEW.codex_system_auth_policy(),
+                AUTOREVIEW.CodexSystemAuthPolicy(
+                    True, True, "keyring", nonfile_credential_store=True,
+                ),
+            )
+            source_auth = self.home / "auth.json"
+            source_auth.write_text('{"token":"stale-file-account"}', encoding="utf-8")
+            self.assertIsNone(AUTOREVIEW.codex_file_auth_source(self.repo))
+            system_requirements.write_text(
+                'cli_auth_credentials_store = "auto"\n',
+                encoding="utf-8",
+            )
+            self.assertEqual(
+                AUTOREVIEW.codex_system_auth_policy(),
+                AUTOREVIEW.CodexSystemAuthPolicy(
+                    True, True, "auto", nonfile_credential_store=True,
+                ),
+            )
+            self.assertIsNone(AUTOREVIEW.codex_file_auth_source(self.repo))
+            system_requirements.unlink()
+            legacy_config.write_text(
+                'cli_auth_credentials_store = "file"\n',
+                encoding="utf-8",
+            )
+            self.assertEqual(AUTOREVIEW.codex_file_auth_source(self.repo), source_auth)
+            legacy_config.write_text(
+                'model_provider = "gateway"\n',
+                encoding="utf-8",
+            )
+            self.assertEqual(
+                AUTOREVIEW.codex_system_auth_policy(),
+                AUTOREVIEW.CodexSystemAuthPolicy(False, True),
+            )
+            legacy_config.unlink()
+            system_requirements.write_text(
+                'cli_auth_credentials_store = "auto"\n',
+                encoding="utf-8",
+            )
+            self.assertEqual(
+                AUTOREVIEW.codex_system_auth_policy(),
+                AUTOREVIEW.CodexSystemAuthPolicy(
+                    False, True, "auto", nonfile_credential_store=True,
+                ),
+            )
+            self.assertIsNone(AUTOREVIEW.codex_file_auth_source(self.repo))
+            system_requirements.write_text(
+                'allowed_login_methods = ["chatgpt"]\n',
+                encoding="utf-8",
+            )
+            self.assertEqual(
+                AUTOREVIEW.codex_system_auth_policy(),
+                AUTOREVIEW.CodexSystemAuthPolicy(
+                    False, True, api_login_allowed=False,
+                    chatgpt_login_allowed=True,
+                ),
+            )
+            system_requirements.write_text(
+                'allowed_login_methods = ["api", "chatgpt"]\n'
+                'allowed_chatgpt_workspaces = ["managed-workspace"]\n',
+                encoding="utf-8",
+            )
+            self.assertEqual(
+                AUTOREVIEW.codex_system_auth_policy(),
+                AUTOREVIEW.CodexSystemAuthPolicy(
+                    False, True, api_login_allowed=True,
+                    chatgpt_login_allowed=True,
+                    workspace_restrictions_present=True,
+                ),
+            )
+            system_requirements.write_text(
+                'allowed_login_methods = ["api", "chatgpt"]\n',
+                encoding="utf-8",
+            )
+            self.assertEqual(
+                AUTOREVIEW.codex_system_auth_policy(),
+                AUTOREVIEW.CodexSystemAuthPolicy(
+                    False, True, api_login_allowed=True,
+                    chatgpt_login_allowed=True,
+                ),
+            )
+            system_config.write_text(
+                'model_provider = "gateway"\n'
+                'forced_login_method = "api"\n',
+                encoding="utf-8",
+            )
+            self.assertEqual(
+                AUTOREVIEW.codex_system_auth_policy(),
+                AUTOREVIEW.CodexSystemAuthPolicy(
+                    os.name == "nt", True, api_login_allowed=True,
+                    chatgpt_login_allowed=True,
+                    default_forced_login_method="api",
+                ),
+            )
+            system_config.write_text(
+                'model_provider = "gateway"\n'
+                "[features]\n"
+                "secret_auth_storage = false\n",
+                encoding="utf-8",
+            )
+            legacy_config.write_text(
+                'forced_login_method = "api"\n',
+                encoding="utf-8",
+            )
+            self.assertEqual(
+                AUTOREVIEW.codex_system_auth_policy(),
+                AUTOREVIEW.CodexSystemAuthPolicy(
+                    False, True, api_login_allowed=True,
+                    chatgpt_login_allowed=True,
+                    managed_forced_login_method="api",
+                ),
+            )
+            system_requirements.unlink()
+            legacy_config.write_text(
+                'forced_login_method = "api"\n'
+                'allowed_login_methods = ["chatgpt"]\n',
+                encoding="utf-8",
+            )
+            self.assertEqual(
+                AUTOREVIEW.codex_system_auth_policy(),
+                AUTOREVIEW.CodexSystemAuthPolicy(
+                    False, True, managed_forced_login_method="api",
+                ),
+            )
+            legacy_config.unlink()
+            system_requirements.write_text(
+                "forced_login_method = []\n",
+                encoding="utf-8",
+            )
+            self.assertEqual(
+                AUTOREVIEW.codex_system_auth_policy(),
+                AUTOREVIEW.CodexSystemAuthPolicy(False, True),
+            )
+            system_requirements.write_text(
+                'allowed_login_methods = ["api", "chatgpt"]\n'
+                'forced_login_method = "chatgpt"\n',
+                encoding="utf-8",
+            )
+            self.assertEqual(
+                AUTOREVIEW.codex_system_auth_policy(),
+                AUTOREVIEW.CodexSystemAuthPolicy(
+                    False, True, api_login_allowed=True,
+                    chatgpt_login_allowed=True,
+                ),
+            )
+            system_requirements.unlink()
+            mdm_config.return_value = ({
+                "model_provider": "openai",
+                "cli_auth_credentials_store": "auto",
+            }, None)
+            self.assertEqual(
+                AUTOREVIEW.codex_system_auth_policy(),
+                AUTOREVIEW.CodexSystemAuthPolicy(
+                    False, True, "auto", nonfile_credential_store=True,
+                ),
+            )
+            mdm_config.return_value = ({
+                "cli_auth_credentials_store": "keyring",
+            }, None)
+            system_requirements.write_text(
+                'cli_auth_credentials_store = "auto"\n',
+                encoding="utf-8",
+            )
+            self.assertEqual(
+                AUTOREVIEW.codex_system_auth_policy(),
+                AUTOREVIEW.CodexSystemAuthPolicy(
+                    False, True, "auto", nonfile_credential_store=True,
+                ),
+            )
+            self.assertIsNone(AUTOREVIEW.codex_file_auth_source(self.repo))
+            system_requirements.unlink()
+            mdm_config.return_value = (None, {
+                "allowed_login_methods": ["api", "chatgpt"],
+                "forced_login_method": "chatgpt",
+            })
+            self.assertEqual(
+                AUTOREVIEW.codex_system_auth_policy(),
+                AUTOREVIEW.CodexSystemAuthPolicy(
+                    False, True, api_login_allowed=True,
+                    chatgpt_login_allowed=True,
+                ),
+            )
+            mdm_config.return_value = (None, None)
+            system_config.write_text("invalid TOML [", encoding="utf-8")
+            self.assertIsNone(AUTOREVIEW.codex_system_auth_policy())
+            self.assertFalse(AUTOREVIEW.codex_subscription_login_missing(
+                self.repo, "/codex", self.root,
+            ))
+
+    def test_macos_managed_config_reads_only_still_forced_preferences(self) -> None:
+        encoded = base64.b64encode(
+            b'cli_auth_credentials_store = "auto"\n'
+        )
+
+        class Stub:
+            def __init__(self, callback):
+                self.callback = callback
+
+            def __call__(self, *args):
+                return self.callback(*args)
+
+        def load(forced_values: list[bool]) -> tuple[dict[str, object] | None, int]:
+            import ctypes
+
+            identifiers = iter((1, 2, 3, 4))
+            forced = iter(forced_values)
+            copies = 0
+
+            def copy_value(*_args):
+                nonlocal copies
+                copies += 1
+                return 3
+
+            def copy_string(_value, buffer, _capacity, _encoding):
+                ctypes.memmove(buffer, encoded + b"\0", len(encoded) + 1)
+                return 1
+
+            core_foundation = type("CoreFoundationStub", (), {})()
+            core_foundation.CFStringCreateWithCString = Stub(
+                lambda *_args: next(identifiers)
+            )
+            core_foundation.CFPreferencesAppValueIsForced = Stub(
+                lambda *_args: next(forced)
+            )
+            core_foundation.CFPreferencesCopyAppValue = Stub(copy_value)
+            core_foundation.CFGetTypeID = Stub(lambda *_args: 7)
+            core_foundation.CFStringGetTypeID = Stub(lambda: 7)
+            core_foundation.CFStringGetLength = Stub(lambda *_args: len(encoded))
+            core_foundation.CFStringGetMaximumSizeForEncoding = Stub(
+                lambda length, _encoding: length
+            )
+            core_foundation.CFStringGetCString = Stub(copy_string)
+            core_foundation.CFRelease = Stub(lambda *_args: None)
+            with (
+                mock.patch.object(AUTOREVIEW.sys, "platform", "darwin"),
+                mock.patch("ctypes.CDLL", return_value=core_foundation),
+            ):
+                return AUTOREVIEW.codex_macos_managed_layers(), copies
+
+        self.assertEqual(
+            load([True, True, False]),
+            (({"cli_auth_credentials_store": "auto"}, None), 1),
+        )
+        self.assertEqual(
+            load([False, True, True]),
+            ((None, {"cli_auth_credentials_store": "auto"}), 1),
+        )
+        self.assertEqual(load([True, False, False]), ((None, None), 1))
+        self.assertEqual(load([False, False]), ((None, None), 0))
+
+    @unittest.skipUnless(os.name == "nt", "Windows known-folder behavior")
+    def test_system_config_path_ignores_program_data_environment(self) -> None:
+        expected = AUTOREVIEW.codex_system_config_path()
+        with mock.patch.dict(os.environ, {"ProgramData": str(self.root)}):
+            self.assertEqual(AUTOREVIEW.codex_system_config_path(), expected)
+
+    def test_windows_requirements_path_uses_64_bit_group_policy_value(self) -> None:
+        selected = self.root / "managed" / "requirements.toml"
+        key = object()
+        registry = mock.Mock(
+            HKEY_LOCAL_MACHINE=object(),
+            KEY_READ=0x20019,
+            KEY_WOW64_64KEY=0x0100,
+            REG_SZ=1,
+            REG_EXPAND_SZ=2,
+            REG_MULTI_SZ=7,
+        )
+        registry.OpenKey.return_value = key
+        registry.QueryValueEx.return_value = (str(selected), registry.REG_SZ)
+        with (
+            mock.patch.dict(sys.modules, {"winreg": registry}),
+            mock.patch.object(AUTOREVIEW, "codex_windows_program_data_path") as known,
+        ):
+            self.assertEqual(AUTOREVIEW.codex_windows_requirements_path(), selected)
+        registry.OpenKey.assert_called_once_with(
+            registry.HKEY_LOCAL_MACHINE,
+            r"SOFTWARE\Policies\OpenAI\Codex",
+            0,
+            registry.KEY_READ | registry.KEY_WOW64_64KEY,
+        )
+        registry.QueryValueEx.assert_called_once_with(key, "RequirementsPath")
+        registry.CloseKey.assert_called_once_with(key)
+        known.assert_not_called()
+
+    def test_windows_requirements_path_falls_back_only_for_registry_errors(self) -> None:
+        default_root = self.root / "program-data"
+        registry = mock.Mock(
+            HKEY_LOCAL_MACHINE=object(),
+            KEY_READ=0x20019,
+            KEY_WOW64_64KEY=0x0100,
+            REG_SZ=1,
+            REG_EXPAND_SZ=2,
+            REG_MULTI_SZ=7,
+        )
+        with (
+            mock.patch.dict(sys.modules, {"winreg": registry}),
+            mock.patch.object(
+                AUTOREVIEW, "codex_windows_program_data_path", return_value=default_root,
+            ),
+        ):
+            registry.OpenKey.side_effect = PermissionError
+            self.assertEqual(
+                AUTOREVIEW.codex_windows_requirements_path(),
+                default_root / "OpenAI" / "Codex" / "requirements.toml",
+            )
+            registry.OpenKey.side_effect = None
+            registry.OpenKey.return_value = object()
+            registry.QueryValueEx.side_effect = FileNotFoundError
+            self.assertEqual(
+                AUTOREVIEW.codex_windows_requirements_path(),
+                default_root / "OpenAI" / "Codex" / "requirements.toml",
+            )
+            registry.QueryValueEx.side_effect = None
+            registry.QueryValueEx.return_value = (42, 4)
+            self.assertEqual(
+                AUTOREVIEW.codex_windows_requirements_path(),
+                default_root / "OpenAI" / "Codex" / "requirements.toml",
+            )
+
+    def test_windows_requirements_path_defers_invalid_policy_values(self) -> None:
+        registry = mock.Mock(
+            HKEY_LOCAL_MACHINE=object(),
+            KEY_READ=0x20019,
+            KEY_WOW64_64KEY=0x0100,
+            REG_SZ=1,
+            REG_EXPAND_SZ=2,
+            REG_MULTI_SZ=7,
+        )
+        registry.OpenKey.return_value = object()
+        with mock.patch.dict(sys.modules, {"winreg": registry}):
+            for value, value_type in (
+                (42, registry.REG_SZ),
+                ("relative\\requirements.toml", registry.REG_SZ),
+                ([str(self.root / "one.toml"), str(self.root / "two.toml")],
+                 registry.REG_MULTI_SZ),
+            ):
+                with self.subTest(value=value, value_type=value_type):
+                    registry.QueryValueEx.return_value = (value, value_type)
+                    self.assertIsNone(AUTOREVIEW.codex_windows_requirements_path())
+
+    def test_windows_requirements_path_accepts_single_multi_string_path(self) -> None:
+        selected = self.root / "managed" / "requirements.toml"
+        registry = mock.Mock(
+            HKEY_LOCAL_MACHINE=object(),
+            KEY_READ=0x20019,
+            KEY_WOW64_64KEY=0x0100,
+            REG_SZ=1,
+            REG_EXPAND_SZ=2,
+            REG_MULTI_SZ=7,
+        )
+        registry.OpenKey.return_value = object()
+        registry.QueryValueEx.return_value = ([str(selected)], registry.REG_MULTI_SZ)
+        with mock.patch.dict(sys.modules, {"winreg": registry}):
+            self.assertEqual(AUTOREVIEW.codex_windows_requirements_path(), selected)
+
+    def test_unknown_windows_requirements_path_defers_auth_policy(self) -> None:
+        with (
+            mock.patch.object(AUTOREVIEW, "codex_system_config_path", return_value=None),
+            mock.patch.object(
+                AUTOREVIEW, "codex_legacy_managed_config_path", return_value=None,
+            ),
+            mock.patch.object(
+                AUTOREVIEW, "codex_macos_managed_layers", return_value=(None, None),
+            ),
+            mock.patch.object(
+                AUTOREVIEW, "codex_system_requirements_path", return_value=None,
+            ),
+        ):
+            self.assertIsNone(AUTOREVIEW.codex_system_auth_policy())
 
     def test_login_probe_drops_checkout_path_and_startup_hooks(self) -> None:
         checkout_bin = self.repo / "bin"
@@ -2883,7 +3650,7 @@ class AutoreviewAuthFallbackTests(unittest.TestCase):
             "PATH": os.pathsep.join((str(checkout_bin), os.environ.get("PATH", ""))),
             "NODE_OPTIONS": f"--require {hook}",
             "OPENAI_API_KEY": "operator-key",
-        }), mock.patch.object(AUTOREVIEW.subprocess, "run", return_value=subprocess.CompletedProcess(
+        }), mock.patch.object(AUTOREVIEW, "run_with_heartbeat", return_value=subprocess.CompletedProcess(
             [], 0, "Logged in using ChatGPT\n", "",
         )) as probe:
             self.assertFalse(AUTOREVIEW.codex_subscription_login_missing(
@@ -2899,28 +3666,504 @@ class AutoreviewAuthFallbackTests(unittest.TestCase):
         self.assertEqual(env["OPENAI_API_KEY"], "operator-key")
 
     def test_login_probe_errors_and_timeout_are_unknown(self) -> None:
-        for error in (OSError("PRIVATE_SENTINEL"), subprocess.TimeoutExpired(
-            ["/codex", "login", "status"], 10, output="Not logged in PRIVATE_SENTINEL",
-        )):
-            with self.subTest(error=type(error).__name__), \
-                    mock.patch.object(AUTOREVIEW.subprocess, "run", side_effect=error), \
+        for result in (
+            OSError("PRIVATE_SENTINEL"),
+            AUTOREVIEW.TimedOutEngineProcess(
+                ["/codex", "login", "status"], 124, "Not logged in PRIVATE_SENTINEL", "",
+            ),
+        ):
+            with self.subTest(result=type(result).__name__), \
+                    mock.patch.object(
+                        AUTOREVIEW, "run_with_heartbeat",
+                        side_effect=result if isinstance(result, OSError) else None,
+                        return_value=None if isinstance(result, OSError) else result,
+                    ), \
                     contextlib.redirect_stdout(io.StringIO()) as out, \
                     contextlib.redirect_stderr(io.StringIO()) as err:
                 self.assertFalse(AUTOREVIEW.codex_subscription_login_missing(self.repo, "/codex", self.root))
                 self.assertEqual(out.getvalue() + err.getvalue(), "")
 
+    @unittest.skipIf(os.name == "nt", "POSIX process-group boundary")
+    def test_login_probe_deadline_cleans_up_tree_and_launches_reviewer(self) -> None:
+        started_path = self.root / "probe-child-started"
+        late_path = self.root / "probe-child-late"
+        pids_path = self.root / "probe-pids"
+        unrelated = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)"])
+
+        def stop_unrelated() -> None:
+            if unrelated.poll() is None:
+                unrelated.terminate()
+                unrelated.wait(timeout=5)
+
+        self.addCleanup(stop_unrelated)
+        child = (
+            "import os,time; from pathlib import Path; "
+            f"Path({str(started_path)!r}).write_text(str(os.getpid())); "
+            "time.sleep(1); "
+            f"Path({str(late_path)!r}).write_text('late')"
+        )
+        launcher = (
+            "import json,os,subprocess,sys,time; from pathlib import Path; "
+            f"child = subprocess.Popen([sys.executable, '-c', {child!r}]); "
+            f"started = Path({str(started_path)!r}); "
+            "deadline = time.monotonic() + 5; "
+            "exec(\"while not started.exists():\\n if time.monotonic() >= deadline: raise SystemExit(3)\\n time.sleep(0.01)\"); "
+            f"pids = Path({str(pids_path)!r}); pending = pids.with_suffix('.pending'); "
+            "pending.write_text(json.dumps([os.getpid(), child.pid])); pending.replace(pids); "
+            "time.sleep(60)"
+        )
+        with mock.patch.object(sys, "argv", [
+            "autoreview", "--no-web-search", "--engine-timeout-seconds", "900",
+        ]):
+            args = AUTOREVIEW.reviewer_args(AUTOREVIEW.parse_args())[0]
+        args.model = "review-model"
+        args.fallback_model = None
+        args.codex_config = []
+        review_commands = []
+        review_started_path = self.root / "review-started"
+        real_probe = AUTOREVIEW.run_auth_status_probe
+
+        def probe(_command, cwd, **kwargs):
+            return real_probe([sys.executable, "-c", launcher], cwd, **kwargs)
+
+        def reviewer_command(
+            _args, _repo, _review_root, _runtime_root, _schema_path,
+            output_path, _model, **_kwargs,
+        ):
+            script = (
+                "import sys; from pathlib import Path; "
+                "Path(sys.argv[1]).write_text('started'); "
+                "Path(sys.argv[2]).write_text('clean')"
+            )
+            command = [
+                sys.executable, "-c", script,
+                str(review_started_path), str(output_path),
+            ]
+            review_commands.append(command)
+            return command
+
+        started = time.monotonic()
+        with mock.patch.object(AUTOREVIEW, "AUTH_STATUS_TIMEOUT_SECONDS", 0.5), \
+                mock.patch.object(AUTOREVIEW, "resolve_command", return_value=sys.executable), \
+                mock.patch.object(AUTOREVIEW, "ensure_codex_isolation_supported"), \
+                mock.patch.object(AUTOREVIEW, "run_auth_status_probe", side_effect=probe), \
+                mock.patch.object(AUTOREVIEW, "codex_command", side_effect=reviewer_command), \
+                concurrent.futures.ThreadPoolExecutor(max_workers=1) as executor:
+            future = executor.submit(
+                AUTOREVIEW.run_codex, args, self.repo, "same review input",
+            )
+            deadline = time.monotonic() + 5
+            while not pids_path.exists() and time.monotonic() < deadline:
+                time.sleep(0.01)
+            self.assertTrue(pids_path.exists())
+            pids = json.loads(pids_path.read_text())
+            result = future.result(timeout=5)
+        self.assertEqual(result, "clean")
+        self.assertEqual(len(review_commands), 1)
+        self.assertTrue(review_started_path.exists())
+        self.assertLess(time.monotonic() - started, 5)
+        self.assertFalse(AUTOREVIEW._OWNED_PROCESSES)
+        time.sleep(1)
+        self.assertFalse(late_path.exists())
+        for pid in pids:
+            with self.subTest(pid=pid):
+                self.assertFalse(self.process_is_running(pid))
+        self.assertTrue(self.process_is_running(unrelated.pid))
+
+    @unittest.skipIf(os.name == "nt", "POSIX process-group boundary")
+    def test_login_probe_open_pipe_deadline_still_launches_reviewer(self) -> None:
+        child_pid_path = self.root / "open-pipe-child-pid"
+        review_started_path = self.root / "open-pipe-review-started"
+        attempted_path = self.root / "open-pipe-attempted"
+        completed_path = self.root / "open-pipe-completed"
+        cancelled_path = self.root / "open-pipe-cancelled"
+        child = (
+            "import os,sys,time; from pathlib import Path; "
+            f"review_started = Path({str(review_started_path)!r}); "
+            "exec(\"while not review_started.exists():\\n time.sleep(0.01)\"); "
+            f"Path({str(attempted_path)!r}).write_text('attempted'); "
+            "exec(\"try:\\n for _index in range(256): sys.stdout.write('x' * 65536); sys.stdout.flush()\\n"
+            f" Path({str(completed_path)!r}).write_text('completed')\\n"
+            f"except OSError:\\n Path({str(cancelled_path)!r}).write_text('cancelled'); "
+            "sys.stdout = open(os.devnull, 'w')\"); "
+            "time.sleep(4)"
+        )
+        launcher = (
+            "import subprocess,sys,time; from pathlib import Path; "
+            f"child = subprocess.Popen([sys.executable, '-c', {child!r}]); "
+            f"Path({str(child_pid_path)!r}).write_text(str(child.pid)); "
+            "time.sleep(60)"
+        )
+        launcher_command = [sys.executable, "-c", launcher]
+        with mock.patch.object(sys, "argv", [
+            "autoreview", "--no-web-search", "--engine-timeout-seconds", "900",
+        ]):
+            args = AUTOREVIEW.reviewer_args(AUTOREVIEW.parse_args())[0]
+        args.model = "review-model"
+        args.fallback_model = None
+        args.codex_config = []
+        real_probe = AUTOREVIEW.run_auth_status_probe
+        real_terminate = AUTOREVIEW.terminate_process_group
+        real_queue = AUTOREVIEW.queue.Queue
+        queues = []
+
+        def queue_factory(*args, **kwargs):
+            instance = real_queue(*args, **kwargs)
+            queues.append(instance)
+            return instance
+
+        def probe(_command, cwd, **kwargs):
+            return real_probe(launcher_command, cwd, **kwargs)
+
+        def terminate(proc, grace_seconds=AUTOREVIEW._OWNED_PROCESS_GRACE_SECONDS):
+            if proc.args == launcher_command:
+                if proc.poll() is None:
+                    proc.kill()
+                    proc.wait(timeout=1)
+                return
+            real_terminate(proc, grace_seconds)
+
+        def reviewer_command(
+            _args, _repo, _review_root, _runtime_root, _schema_path,
+            output_path, _model, **_kwargs,
+        ):
+            script = (
+                "import sys,time; from pathlib import Path; "
+                "Path(sys.argv[1]).write_text('started'); "
+                "time.sleep(0.75); "
+                "Path(sys.argv[2]).write_text('clean')"
+            )
+            return [
+                sys.executable, "-c", script,
+                str(review_started_path), str(output_path),
+            ]
+
+        started = time.monotonic()
+        with mock.patch.object(AUTOREVIEW, "AUTH_STATUS_TIMEOUT_SECONDS", 0.75), \
+                mock.patch.object(AUTOREVIEW, "_TIMED_OUT_STREAM_DRAIN_SECONDS", 0.25), \
+                mock.patch.object(AUTOREVIEW, "resolve_command", return_value=sys.executable), \
+                mock.patch.object(AUTOREVIEW, "ensure_codex_isolation_supported"), \
+                mock.patch.object(AUTOREVIEW, "run_auth_status_probe", side_effect=probe), \
+                mock.patch.object(AUTOREVIEW, "terminate_process_group", side_effect=terminate), \
+                mock.patch.object(AUTOREVIEW.queue, "Queue", side_effect=queue_factory), \
+                mock.patch.object(AUTOREVIEW, "codex_command", side_effect=reviewer_command):
+            result = AUTOREVIEW.run_codex(args, self.repo, "same review input")
+        elapsed = time.monotonic() - started
+        self.assertEqual(result, "clean")
+        self.assertTrue(review_started_path.exists())
+        self.assertTrue(child_pid_path.exists())
+        child_pid = int(child_pid_path.read_text())
+        self.assertLess(elapsed, 2.5)
+        deadline = time.monotonic() + 2
+        while not attempted_path.exists() and time.monotonic() < deadline:
+            time.sleep(0.01)
+        self.assertTrue(attempted_path.exists())
+        deadline = time.monotonic() + 2
+        while (not (cancelled_path.exists() or completed_path.exists())
+               and self.process_is_running(child_pid) and time.monotonic() < deadline):
+            time.sleep(0.01)
+        self.assertFalse(completed_path.exists())
+        self.assertTrue(cancelled_path.exists() or not self.process_is_running(child_pid))
+        self.assertEqual(sum(instance.qsize() for instance in queues), 0)
+        deadline = time.monotonic() + 6
+        while self.process_is_running(child_pid) and time.monotonic() < deadline:
+            time.sleep(0.05)
+        self.assertFalse(self.process_is_running(child_pid))
+
+    def test_silent_collector_preserves_complete_oversized_records(self) -> None:
+        size = AUTOREVIEW.BLOCK_BYTES * 2 + 17
+        script = (
+            "import sys; data = 'x' * int(sys.argv[1]); "
+            "sys.stdout.write(data); sys.stderr.write(data)"
+        )
+        result = AUTOREVIEW.run_with_heartbeat(
+            [sys.executable, "-c", script, str(size)],
+            self.root,
+            input_text="",
+            label="oversized silent collector",
+            max_runtime_seconds=5,
+            stop_on_output=lambda _name, _line: False,
+        )
+        self.assertEqual(result.returncode, 0)
+        self.assertEqual(result.stdout, "x" * size)
+        self.assertEqual(result.stderr, "x" * size)
+
+    @staticmethod
+    def process_is_running(pid: int) -> bool:
+        try:
+            os.kill(pid, 0)
+        except ProcessLookupError:
+            return False
+        except PermissionError:
+            return True
+        result = subprocess.run(
+            ["ps", "-o", "stat=", "-p", str(pid)],
+            text=True,
+            capture_output=True,
+            check=False,
+        )
+        state = result.stdout.strip()
+        return result.returncode == 0 and bool(state) and not state.startswith("Z")
+
+    def test_codex_environment_auth_presence_uses_static_policy(self) -> None:
+        keys = ("AZURE_OPENAI_API_KEY", "CODEX_API_KEY", "OPENAI_API_KEY")
+        policy = AUTOREVIEW.CodexSystemAuthPolicy(False, False)
+        with mock.patch.object(
+            AUTOREVIEW, "codex_system_auth_policy", return_value=policy,
+        ), mock.patch.dict(os.environ, {key: "" for key in keys}):
+            self.assertFalse(AUTOREVIEW.codex_environment_auth_present(self.repo))
+        for key in keys:
+            with self.subTest(key=key), mock.patch.object(
+                AUTOREVIEW, "codex_system_auth_policy", return_value=policy,
+            ), mock.patch.dict(os.environ, {
+                **{item: "" for item in keys}, key: "synthetic-credential",
+            }):
+                self.assertEqual(
+                    AUTOREVIEW.codex_environment_auth_present(self.repo),
+                    key == "CODEX_API_KEY",
+                )
+        system_chatgpt = AUTOREVIEW.CodexSystemAuthPolicy(
+            False, False, api_login_allowed=False,
+        )
+        with mock.patch.object(
+            AUTOREVIEW, "codex_system_auth_policy", return_value=system_chatgpt,
+        ):
+            self.assertTrue(AUTOREVIEW.codex_environment_auth_present(
+                self.repo,
+                env={"CODEX_API_KEY": "synthetic-credential"},
+                auth_flags=["-c", 'forced_login_method="api"'],
+            ))
+            self.assertFalse(AUTOREVIEW.codex_environment_auth_present(
+                self.repo,
+                env={"CODEX_API_KEY": "synthetic-credential"},
+                auth_flags=["-c", 'forced_login_method="chatgpt"'],
+            ))
+        system_api = AUTOREVIEW.CodexSystemAuthPolicy(
+            False, False, api_login_allowed=True,
+            chatgpt_login_allowed=False,
+        )
+        with mock.patch.object(
+            AUTOREVIEW, "codex_system_auth_policy", return_value=system_api,
+        ):
+            self.assertTrue(AUTOREVIEW.codex_environment_auth_present(
+                self.repo,
+                env={"CODEX_API_KEY": "synthetic-credential"},
+                auth_flags=["-c", 'forced_login_method="chatgpt"'],
+            ))
+        system_chatgpt_default = AUTOREVIEW.CodexSystemAuthPolicy(
+            False, False, default_forced_login_method="chatgpt",
+        )
+        with mock.patch.object(
+            AUTOREVIEW, "codex_system_auth_policy",
+            return_value=system_chatgpt_default,
+        ):
+            self.assertFalse(AUTOREVIEW.codex_environment_auth_present(
+                self.repo,
+                env={"CODEX_API_KEY": "synthetic-credential"},
+            ))
+
+    def test_codex_unknown_policy_preserves_native_route(self) -> None:
+        with mock.patch.object(
+            AUTOREVIEW, "codex_system_auth_policy", return_value=None,
+        ):
+            for env in ({}, {"CODEX_API_KEY": "synthetic-credential"}):
+                with self.subTest(env=env):
+                    self.assertTrue(AUTOREVIEW.codex_environment_auth_present(
+                        self.repo, env=env,
+                    ))
+
+    def test_codex_managed_provider_owns_auth(self) -> None:
+        with mock.patch.object(
+            AUTOREVIEW,
+            "codex_system_auth_policy",
+            return_value=AUTOREVIEW.CodexSystemAuthPolicy(False, True),
+        ):
+            self.assertTrue(AUTOREVIEW.codex_environment_auth_present(
+                self.repo, env={"OPENAI_API_KEY": "synthetic-credential"},
+            ))
+
+    def test_codex_probes_use_canonical_relative_operator_home(self) -> None:
+        operator_home = self.home
+        (operator_home / "auth.json").write_text('{"OPENAI_API_KEY":"synthetic"}')
+        with mock.patch.object(sys, "argv", [
+            "autoreview", "--no-web-search", "--engine-timeout-seconds", "900",
+        ]):
+            args = AUTOREVIEW.reviewer_args(AUTOREVIEW.parse_args())[0]
+        args.codex_config = []
+        environments = []
+
+        def record_environment(env):
+            codex_home = Path(env["CODEX_HOME"])
+            environments.append((
+                codex_home,
+                codex_home != operator_home,
+                (codex_home / "auth.json").is_file(),
+                os.path.samefile(codex_home / "auth.json", operator_home / "auth.json"),
+            ))
+
+        def login_missing(_repo, _codex_bin, _cwd, *, env=None, auth_flags=()):
+            record_environment(env)
+            return True
+
+        def environment_present(_repo, *, env=None, auth_flags=()):
+            record_environment(env)
+            return False
+
+        with contextlib.chdir(self.repo), mock.patch.dict(
+            os.environ, {"CODEX_HOME": "  ../operator  "}, clear=False,
+        ), mock.patch.object(
+            AUTOREVIEW, "resolve_command", return_value=sys.executable,
+        ), mock.patch.object(
+            AUTOREVIEW, "ensure_codex_isolation_supported",
+        ), mock.patch.object(
+            AUTOREVIEW, "load_codex_auth_fallback_route", return_value=None,
+        ), mock.patch.object(
+            AUTOREVIEW, "codex_subscription_login_missing", side_effect=login_missing,
+        ), mock.patch.object(
+            AUTOREVIEW, "codex_environment_auth_present", side_effect=environment_present,
+        ):
+            with self.assertRaises(AUTOREVIEW.ReviewerUnavailable):
+                AUTOREVIEW.run_codex(args, self.repo, "same review input")
+        self.assertEqual(len(environments), 2)
+        self.assertEqual(environments[0][0], environments[1][0])
+        self.assertTrue(all(isolated and staged and not same_file
+                            for _home, isolated, staged, same_file in environments))
+
+    def test_codex_probes_use_empty_runtime_home_for_unsafe_source(self) -> None:
+        unsafe_home = self.repo / "operator"
+        unsafe_home.mkdir()
+        with mock.patch.object(sys, "argv", [
+            "autoreview", "--no-web-search", "--engine-timeout-seconds", "900",
+        ]):
+            args = AUTOREVIEW.reviewer_args(AUTOREVIEW.parse_args())[0]
+        args.codex_config = []
+        environments = []
+
+        def record_environment(env):
+            path = Path(env["CODEX_HOME"])
+            environments.append((
+                path,
+                path.is_dir(),
+                AUTOREVIEW.external_env_path(self.repo, str(path)),
+            ))
+
+        def login_missing(_repo, _codex_bin, *_args, env=None, **_kwargs):
+            record_environment(env)
+            return True
+
+        def environment_present(_repo, *, env=None, **_kwargs):
+            record_environment(env)
+            return False
+
+        with mock.patch.dict(
+            os.environ, {"CODEX_HOME": str(unsafe_home)}, clear=False,
+        ), mock.patch.object(
+            AUTOREVIEW, "resolve_command", return_value=sys.executable,
+        ), mock.patch.object(
+            AUTOREVIEW, "ensure_codex_isolation_supported",
+        ), mock.patch.object(
+            AUTOREVIEW, "load_codex_auth_fallback_route", return_value=None,
+        ), mock.patch.object(
+            AUTOREVIEW, "codex_subscription_login_missing", side_effect=login_missing,
+        ), mock.patch.object(
+            AUTOREVIEW, "codex_environment_auth_present", side_effect=environment_present,
+        ):
+            with self.assertRaises(AUTOREVIEW.ReviewerUnavailable):
+                AUTOREVIEW.run_codex(args, self.repo, "same review input")
+        self.assertEqual(len(environments), 2)
+        self.assertEqual(environments[0][0], environments[1][0])
+        for path, existed, external in environments:
+            self.assertNotEqual(path, unsafe_home)
+            self.assertEqual(path.name, "codex-home")
+            self.assertTrue(existed)
+            self.assertTrue(external)
+
+    @unittest.skipUnless(os.name == "nt", "native Windows environment lookup")
+    def test_windows_mixed_case_managed_provider_reaches_endpoint(self) -> None:
+        with socket.socket() as listener:
+            listener.bind(("127.0.0.1", 0))
+            listener.listen(1)
+            listener.settimeout(5)
+            port = listener.getsockname()[1]
+            with mock.patch.object(sys, "argv", [
+                "autoreview", "--no-web-search", "--engine-timeout-seconds", "30",
+            ]):
+                args = AUTOREVIEW.reviewer_args(AUTOREVIEW.parse_args())[0]
+            args.codex_config = []
+
+            def reviewer_command(
+                _args, _repo, _review_root, _runtime_root, _schema_path,
+                output_path, _model, **_kwargs,
+            ):
+                script = (
+                    "import os,socket,sys; from pathlib import Path; "
+                    "assert os.environ['OpenAI_API_KEY'] == 'synthetic-credential'; "
+                    "connection = socket.create_connection(('127.0.0.1', int(sys.argv[1]))); "
+                    "connection.sendall(b'reviewer-started'); connection.close(); "
+                    "Path(sys.argv[2]).write_text('clean')"
+                )
+                return [sys.executable, "-c", script, str(port), str(output_path)]
+
+            with mock.patch.dict(
+                os.environ, {"OPENAI_API_KEY": "synthetic-credential"}, clear=False,
+            ), mock.patch.object(
+                AUTOREVIEW, "resolve_command", return_value=sys.executable,
+            ), mock.patch.object(
+                AUTOREVIEW, "ensure_codex_isolation_supported",
+            ), mock.patch.object(
+                AUTOREVIEW, "load_codex_auth_fallback_route", return_value=None,
+            ), mock.patch.object(
+                AUTOREVIEW, "codex_subscription_login_missing", return_value=True,
+            ), mock.patch.object(
+                AUTOREVIEW,
+                "codex_system_auth_policy",
+                return_value=AUTOREVIEW.CodexSystemAuthPolicy(False, True),
+            ), mock.patch.object(
+                AUTOREVIEW, "codex_command", side_effect=reviewer_command,
+            ):
+                self.assertEqual(
+                    AUTOREVIEW.run_codex(args, self.repo, "same review input"),
+                    "clean",
+                )
+            connection, _address = listener.accept()
+            with connection:
+                self.assertEqual(connection.recv(64), b"reviewer-started")
+            self.assertFalse((self.home / "auth.json").exists())
+
     def run_codex_attempts(
         self, failures: list[str], *, explicit: bool = False,
         login_missing: bool = False, configured: bool = True,
-        credential_store: str = "file", inspect_attempt=None,
+        credential_store: str | None = "file", inspect_attempt=None,
         no_fallback: bool = False, fallback_model: str | None = None,
-        failure_stdout: bool = False,
+        failure_stdout: bool = False, environment_auth: bool = False,
+        file_auth_error: bool = False, forced_login_method: str | None = None,
+        login_probe_timeout: bool = False, managed_api_allowed: bool | None = None,
+        environment_key: str | None = None,
+        policy_unavailable: bool = False,
+        managed_provider_owns_auth: bool = False,
+        managed_chatgpt_allowed: bool | None = None,
+        managed_forced_login_method: str | None = None,
+        default_forced_login_method: str | None = None,
+        probe_auth_error: bool = False, probe_auth_unavailable: bool = False,
+        symlink_auth: bool = False, file_api_auth: bool = False,
+        malformed_file_api_auth: bool = False,
+        managed_credential_store: str | None = None,
+        default_credential_store: str | None = None,
+        encrypted_keyring: bool = False,
+        expect_file_auth_guard: bool = False,
     ):
         if configured:
             self.configure_provider()
             config_path = self.home / "config.toml"
             config_path.write_text(
-                f'cli_auth_credentials_store = "{credential_store}"\n' + config_path.read_text(),
+                (f'cli_auth_credentials_store = "{credential_store}"\n'
+                 if credential_store is not None else "")
+                + (f'forced_login_method = "{forced_login_method}"\n' if forced_login_method else "")
+                + config_path.read_text(),
+            )
+        elif forced_login_method:
+            (self.home / "config.toml").write_text(
+                f'forced_login_method = "{forced_login_method}"\n',
             )
         with mock.patch.object(sys, "argv", [
             "autoreview", "--no-web-search", "--engine-timeout-seconds", "900",
@@ -2933,9 +4176,27 @@ class AutoreviewAuthFallbackTests(unittest.TestCase):
         commands = []
         stoppers = []
         temporary_paths = []
+        guarded_paths = []
+        guard_active = 0
+
+        @contextlib.contextmanager
+        def protect_file_auth(path):
+            nonlocal guard_active
+            guarded_paths.append(path)
+            guard_active += 1
+            try:
+                yield
+            finally:
+                guard_active -= 1
 
         def run(command, _cwd, **kwargs):
+            if command[-2:] == ["login", "status"]:
+                self.assertTrue(login_probe_timeout)
+                self.assertIn(AUTOREVIEW.codex_reviewer_keyring_backend_flag(), command)
+                return AUTOREVIEW.TimedOutEngineProcess(command, 124, "", "")
             commands.append(command)
+            if expect_file_auth_guard:
+                self.assertEqual(guard_active, 1 if len(commands) == 1 else 0)
             temporary_paths.extend((
                 _cwd, Path(kwargs["env"]["HOME"]).parent,
                 Path(command[command.index("--output-schema") + 1]),
@@ -2959,9 +4220,95 @@ class AutoreviewAuthFallbackTests(unittest.TestCase):
             return subprocess.CompletedProcess(command, 0, "", "")
 
         stderr = io.StringIO()
-        with mock.patch.object(AUTOREVIEW, "resolve_command", return_value=sys.executable), \
+        credential_keys = ("AZURE_OPENAI_API_KEY", "CODEX_API_KEY", "OPENAI_API_KEY")
+        credentials = {key: "" for key in credential_keys}
+        if environment_auth:
+            credentials["CODEX_API_KEY"] = "synthetic-credential"
+        if environment_key is not None:
+            credentials[environment_key] = "synthetic-credential"
+        if symlink_auth:
+            target = self.root / "operator-auth-target.json"
+            if malformed_file_api_auth:
+                target.write_text(
+                    '{"auth_mode":"apikey","OPENAI_API_KEY":42}',
+                    encoding="utf-8",
+                )
+            else:
+                target.write_text(
+                    '{"auth_mode":"apikey","OPENAI_API_KEY":"synthetic-file-key"}'
+                    if file_api_auth else '{"auth_mode":"chatgpt"}',
+                    encoding="utf-8",
+                )
+            (self.home / "auth.json").symlink_to(target)
+        elif file_api_auth:
+            (self.home / "auth.json").write_text(
+                '{"auth_mode":"apikey","OPENAI_API_KEY":"synthetic-file-key"}',
+                encoding="utf-8",
+            )
+        elif file_auth_error or probe_auth_error or probe_auth_unavailable:
+            (self.home / "auth.json").write_text(
+                '{"auth_mode":"chatgpt"}', encoding="utf-8",
+            )
+        auth_stage = (
+            mock.patch.object(
+                AUTOREVIEW, "prepare_codex_runtime_auth",
+                side_effect=OSError("symlink unavailable"),
+            )
+            if file_auth_error else contextlib.nullcontext()
+        )
+
+        def fail_probe_after_create(_source: Path, probe_home: Path) -> None:
+            probe_home.mkdir(parents=True, exist_ok=True)
+            (probe_home / "auth.json").write_text(
+                '{"auth_mode":"chatgpt"}', encoding="utf-8",
+            )
+            raise OSError("probe copy failed")
+
+        if probe_auth_error:
+            probe_auth_stage = mock.patch.object(
+                AUTOREVIEW, "prepare_codex_probe_auth",
+                side_effect=fail_probe_after_create,
+            )
+        elif probe_auth_unavailable:
+            probe_auth_stage = mock.patch.object(
+                AUTOREVIEW, "prepare_codex_probe_auth", return_value=False,
+            )
+        else:
+            probe_auth_stage = contextlib.nullcontext()
+        login_stage = (
+            mock.patch.object(
+                AUTOREVIEW, "codex_subscription_login_missing",
+                wraps=AUTOREVIEW.codex_subscription_login_missing,
+            )
+            if login_probe_timeout else mock.patch.object(
+                AUTOREVIEW, "codex_subscription_login_missing", return_value=login_missing,
+            )
+        )
+        with mock.patch.dict(os.environ, credentials), \
+                mock.patch.object(AUTOREVIEW, "resolve_command", return_value=sys.executable), \
                 mock.patch.object(AUTOREVIEW, "ensure_codex_isolation_supported"), \
-                mock.patch.object(AUTOREVIEW, "codex_subscription_login_missing", return_value=login_missing) as probe, \
+                mock.patch.object(
+                    AUTOREVIEW, "codex_system_auth_policy",
+                    return_value=(
+                        None if policy_unavailable else AUTOREVIEW.CodexSystemAuthPolicy(
+                            encrypted_keyring,
+                            managed_provider_owns_auth,
+                            managed_credential_store=managed_credential_store,
+                            api_login_allowed=managed_api_allowed,
+                            chatgpt_login_allowed=managed_chatgpt_allowed,
+                            managed_forced_login_method=managed_forced_login_method,
+                            default_forced_login_method=default_forced_login_method,
+                            default_credential_store=default_credential_store,
+                        )
+                    ),
+                ), \
+                login_stage as probe, \
+                auth_stage, \
+                probe_auth_stage, \
+                mock.patch.object(
+                    AUTOREVIEW, "protect_windows_codex_file_auth",
+                    side_effect=protect_file_auth,
+                ), \
                 mock.patch.object(AUTOREVIEW, "load_codex_auth_fallback_route", wraps=AUTOREVIEW.load_codex_auth_fallback_route) as discover, \
                 mock.patch.object(AUTOREVIEW, "run_with_heartbeat", side_effect=run), \
                 contextlib.redirect_stderr(stderr):
@@ -2969,22 +4316,260 @@ class AutoreviewAuthFallbackTests(unittest.TestCase):
                 output = AUTOREVIEW.run_codex(args, self.repo, "same review input")
             except AUTOREVIEW.ReviewerUnavailable as exc:
                 output = str(exc)
-            self.assertEqual(probe.call_count, int(configured and not explicit and not no_fallback))
+            except OSError as exc:
+                output = exc
+            if symlink_auth:
+                expected_probe_calls = 0
+            else:
+                unstageable_auth_path = (
+                    AUTOREVIEW.codex_file_auth_path_present(self.repo)
+                    and AUTOREVIEW.codex_file_auth_source(self.repo) is None
+                )
+                expected_probe_calls = int(
+                    not explicit and not probe_auth_error and not probe_auth_unavailable
+                    and not unstageable_auth_path
+                )
+            self.assertEqual(probe.call_count, expected_probe_calls)
             if probe.call_count:
                 self.assertEqual(probe.call_args.args[0], self.repo)
+                if commands:
+                    self.assertEqual(probe.call_args.args[2], temporary_paths[0])
             if no_fallback:
                 discover.assert_not_called()
-        self.assertTrue(temporary_paths)
+        self.assertEqual(guard_active, 0)
+        self.assertEqual(
+            guarded_paths,
+            [self.home / "auth.json"] if expect_file_auth_guard else [],
+        )
+        self.assertEqual(bool(temporary_paths), bool(commands))
         self.assertFalse(any(path.exists() for path in temporary_paths))
         return commands, stderr.getvalue(), output
 
-    def test_no_fallback_missing_login_keeps_initial_subscription_route(self) -> None:
+    def test_file_auth_prerequisite_failure_preserves_selected_route(self) -> None:
         commands, notice, output = self.run_codex_attempts(
-            [], login_missing=True, no_fallback=True,
+            [], file_auth_error=True,
+        )
+        self.assertIsInstance(output, OSError)
+        self.assertEqual(commands, [])
+        self.assertEqual(notice, "")
+
+    def test_failed_probe_copy_cannot_occupy_reviewer_auth_path(self) -> None:
+        def inspect(_command, env, _attempt):
+            reviewer_auth = Path(env["CODEX_HOME"]) / "auth.json"
+            self.assertTrue(reviewer_auth.is_symlink())
+            self.assertTrue(os.path.samefile(reviewer_auth, self.home / "auth.json"))
+
+        commands, notice, output = self.run_codex_attempts(
+            [], probe_auth_error=True, inspect_attempt=inspect,
+        )
+        self.assertEqual(output, "clean")
+        self.assertEqual(len(commands), 1)
+        self.assertEqual(notice, "")
+
+    def test_unavailable_private_probe_preserves_native_route(self) -> None:
+        commands, notice, output = self.run_codex_attempts(
+            [], probe_auth_unavailable=True,
+        )
+        self.assertEqual(output, "clean")
+        self.assertEqual(len(commands), 1)
+        self.assertEqual(notice, "")
+
+    def test_symlinked_file_auth_preserves_native_route(self) -> None:
+        commands, notice, output = self.run_codex_attempts(
+            [], symlink_auth=True,
+        )
+        self.assertEqual(output, "clean")
+        self.assertEqual(len(commands), 1)
+        self.assertEqual(notice, "")
+
+    def test_missing_login_selects_fallback_before_file_auth_prerequisite(self) -> None:
+        commands, notice, output = self.run_codex_attempts(
+            [], login_missing=True, file_auth_error=True,
+        )
+        self.assertEqual(output, "clean")
+        self.assertEqual(len(commands), 1)
+        self.assertIn('model_provider="review_api"', commands[0])
+        self.assertEqual(
+            notice,
+            "codex auth: no subscription login; using configured provider review_api\n",
+        )
+
+    def test_permitted_chatgpt_login_selects_fallback_before_file_setup(self) -> None:
+        commands, notice, output = self.run_codex_attempts(
+            [], login_missing=True, file_auth_error=True,
+            forced_login_method="chatgpt", managed_api_allowed=True,
+            managed_chatgpt_allowed=True,
+        )
+        self.assertEqual(output, "clean")
+        self.assertEqual(len(commands), 1)
+        self.assertIn('model_provider="review_api"', commands[0])
+        self.assertEqual(
+            notice,
+            "codex auth: no subscription login; using configured provider review_api\n",
+        )
+
+    def test_excluded_file_api_login_selects_fallback_without_probe_copy(self) -> None:
+        commands, notice, output = self.run_codex_attempts(
+            [], file_auth_error=True, probe_auth_unavailable=True,
+            file_api_auth=True, forced_login_method="chatgpt",
+            managed_api_allowed=True, managed_chatgpt_allowed=True,
+        )
+        self.assertEqual(output, "clean")
+        self.assertEqual(len(commands), 1)
+        self.assertIn('model_provider="review_api"', commands[0])
+        self.assertEqual(
+            notice,
+            "codex auth: no subscription login; using configured provider review_api\n",
+        )
+
+    def test_excluded_symlinked_file_api_login_selects_fallback(self) -> None:
+        target = self.root / "operator-auth-target.json"
+        commands, notice, output = self.run_codex_attempts(
+            [], symlink_auth=True, file_api_auth=True,
+            forced_login_method="chatgpt", managed_api_allowed=True,
+            managed_chatgpt_allowed=True,
+        )
+        self.assertEqual(output, "clean")
+        self.assertEqual(len(commands), 1)
+        self.assertIn('model_provider="review_api"', commands[0])
+        self.assertTrue((self.home / "auth.json").is_symlink())
+        self.assertEqual(
+            target.read_text(encoding="utf-8"),
+            '{"auth_mode":"apikey","OPENAI_API_KEY":"synthetic-file-key"}',
+        )
+        self.assertEqual(
+            notice,
+            "codex auth: no subscription login; using configured provider review_api\n",
+        )
+
+    def test_legacy_managed_api_login_keeps_symlinked_file_account(self) -> None:
+        commands, notice, output = self.run_codex_attempts(
+            [], symlink_auth=True, file_api_auth=True,
+            forced_login_method="chatgpt", managed_api_allowed=True,
+            managed_chatgpt_allowed=True, managed_forced_login_method="api",
         )
         self.assertEqual(output, "clean")
         self.assertEqual(len(commands), 1)
         self.assertNotIn('model_provider="review_api"', commands[0])
+        self.assertTrue((self.home / "auth.json").is_symlink())
+        self.assertEqual(notice, "")
+
+    def test_operator_chatgpt_overrides_system_api_default_for_fallback(self) -> None:
+        commands, notice, output = self.run_codex_attempts(
+            [], symlink_auth=True, file_api_auth=True,
+            forced_login_method="chatgpt", managed_api_allowed=True,
+            managed_chatgpt_allowed=True, default_forced_login_method="api",
+        )
+        self.assertEqual(output, "clean")
+        self.assertEqual(len(commands), 1)
+        self.assertIn('model_provider="review_api"', commands[0])
+        self.assertTrue((self.home / "auth.json").is_symlink())
+        self.assertEqual(
+            notice,
+            "codex auth: no subscription login; using configured provider review_api\n",
+        )
+
+    def test_malformed_symlinked_file_api_login_preserves_native_route(self) -> None:
+        commands, notice, output = self.run_codex_attempts(
+            [], symlink_auth=True, malformed_file_api_auth=True,
+            forced_login_method="chatgpt", managed_api_allowed=True,
+            managed_chatgpt_allowed=True,
+        )
+        self.assertEqual(output, "clean")
+        self.assertEqual(len(commands), 1)
+        self.assertNotIn('model_provider="review_api"', commands[0])
+        self.assertTrue((self.home / "auth.json").is_symlink())
+        self.assertEqual(notice, "")
+
+    def test_auto_store_does_not_statically_exclude_file_api_login(self) -> None:
+        commands, notice, output = self.run_codex_attempts(
+            [], credential_store="auto", file_api_auth=True,
+            probe_auth_unavailable=True, forced_login_method="chatgpt",
+            managed_api_allowed=True, managed_chatgpt_allowed=True,
+        )
+        self.assertEqual(output, "clean")
+        self.assertEqual(len(commands), 1)
+        self.assertNotIn('model_provider="review_api"', commands[0])
+        self.assertEqual(notice, "")
+
+    def test_managed_auto_keeps_native_fallback_before_file_setup(self) -> None:
+        commands, notice, output = self.run_codex_attempts(
+            ["Not logged in. Run `codex login` or set CODEX_API_KEY"],
+            file_auth_error=True, file_api_auth=True,
+            credential_store="auto",
+            forced_login_method="chatgpt", managed_api_allowed=True,
+            managed_chatgpt_allowed=True, managed_credential_store="auto",
+            encrypted_keyring=True,
+            expect_file_auth_guard=True,
+        )
+        self.assertEqual(output, "clean")
+        self.assertEqual(len(commands), 2)
+        self.assertNotIn('model_provider="review_api"', commands[0])
+        self.assertIn('model_provider="openai"', commands[0])
+        self.assertIn('cli_auth_credentials_store="keyring"', commands[0])
+        self.assertIn("features.secret_auth_storage=true", commands[0])
+        self.assertIn('model_providers.review_api.name="Review API"', commands[0])
+        self.assertNotIn("model_providers.review_api.base_url=", commands[0])
+        self.assertNotIn("model_providers.review_api.auth.command=", commands[0])
+        self.assertIn('model_provider="review_api"', commands[1])
+        self.assertEqual(
+            notice,
+            "codex auth: subscription route failed (authentication); "
+            "retrying on configured provider review_api\n",
+        )
+
+    def test_managed_auto_no_fallback_protects_excluded_file_account(self) -> None:
+        commands, notice, output = self.run_codex_attempts(
+            ["Not logged in. Run `codex login` or set CODEX_API_KEY"],
+            no_fallback=True, file_api_auth=True, credential_store="auto",
+            forced_login_method="chatgpt", managed_api_allowed=True,
+            managed_chatgpt_allowed=True, managed_credential_store="auto",
+            encrypted_keyring=True, expect_file_auth_guard=True,
+        )
+        self.assertEqual(len(commands), 1)
+        self.assertIn('cli_auth_credentials_store="keyring"', commands[0])
+        self.assertIn("authentication", output)
+        self.assertEqual(notice, "")
+        self.assertEqual(
+            (self.home / "auth.json").read_text(encoding="utf-8"),
+            '{"auth_mode":"apikey","OPENAI_API_KEY":"synthetic-file-key"}',
+        )
+
+    def test_system_file_default_selects_fallback_before_symlinked_auth(self) -> None:
+        target = self.root / "operator-auth-target.json"
+        commands, notice, output = self.run_codex_attempts(
+            [], credential_store=None, symlink_auth=True, file_api_auth=True,
+            default_credential_store="file",
+            default_forced_login_method="chatgpt",
+            managed_api_allowed=True, managed_chatgpt_allowed=True,
+        )
+        self.assertEqual(output, "clean")
+        self.assertEqual(len(commands), 1)
+        self.assertIn('model_provider="review_api"', commands[0])
+        self.assertTrue((self.home / "auth.json").is_symlink())
+        self.assertEqual(
+            target.read_text(encoding="utf-8"),
+            '{"auth_mode":"apikey","OPENAI_API_KEY":"synthetic-file-key"}',
+        )
+        self.assertEqual(
+            notice,
+            "codex auth: no subscription login; using configured provider review_api\n",
+        )
+
+    def test_no_fallback_missing_login_stops_before_review(self) -> None:
+        commands, notice, _output = self.run_codex_attempts(
+            [], login_missing=True, no_fallback=True,
+        )
+        self.assertEqual(commands, [])
+        self.assertEqual(notice, "")
+
+    def test_no_fallback_system_provider_keeps_native_reviewer(self) -> None:
+        commands, notice, output = self.run_codex_attempts(
+            [], configured=False, login_missing=True, no_fallback=True,
+            managed_provider_owns_auth=True,
+        )
+        self.assertEqual(output, "clean")
+        self.assertEqual(len(commands), 1)
         self.assertEqual(notice, "")
 
     def test_no_fallback_authentication_failure_never_reroutes(self) -> None:
@@ -3125,9 +4710,193 @@ class AutoreviewAuthFallbackTests(unittest.TestCase):
         self.assertNotIn('model_provider="review_api"', commands[0])
         self.assertEqual(notice, "")
 
-    def test_no_configured_provider_skips_login_probe(self) -> None:
+    def test_legacy_managed_nonfile_store_ignores_stale_file_account(self) -> None:
+        (self.home / "auth.json").write_text(
+            '{"token":"stale-file-account"}',
+            encoding="utf-8",
+        )
+        (self.home / "direct-login").write_text("synthetic", encoding="utf-8")
+        binary = write_executable(
+            self.root / "codex-keyring-fixture.py",
+            r'''#!/usr/bin/env python3
+import os
+from pathlib import Path
+import sys
+
+args = sys.argv[1:]
+home = Path(os.environ["CODEX_HOME"])
+flags = [args[index + 1] for index, value in enumerate(args[:-1]) if value == "-c"]
+setting = next((value for value in flags if value.startswith("features.secret_auth_storage=")), None)
+if setting is None:
+    setting = "features.secret_auth_storage=false"
+encrypted = setting != "features.secret_auth_storage=false"
+backend = "encrypted" if encrypted else "direct"
+present = (home / f"{backend}-login").is_file()
+kind = "login" if args[-2:] == ["login", "status"] else "exec"
+with (home / "keyring-trace").open("a", encoding="utf-8") as output:
+    output.write(f"{kind}:{backend}:{present}\n")
+if kind == "login":
+    print("Logged in" if present else "Not logged in", file=sys.stderr)
+    raise SystemExit(0 if present else 1)
+if not present:
+    print("Not logged in", file=sys.stderr)
+    raise SystemExit(1)
+output_path = Path(args[args.index("--output-last-message") + 1])
+output_path.write_text("clean", encoding="utf-8")
+''',
+        )
+        with mock.patch.object(sys, "argv", [
+            "autoreview", "--no-web-search", "--codex-no-fallback",
+            "--codex-bin", str(binary), "--model", "proof-model",
+            "--engine-timeout-seconds", "30",
+        ]):
+            args = AUTOREVIEW.reviewer_args(AUTOREVIEW.parse_args())[0]
+        with (
+            mock.patch.object(AUTOREVIEW, "ensure_codex_isolation_supported"),
+            mock.patch.object(
+                AUTOREVIEW,
+                "codex_system_auth_policy",
+                return_value=AUTOREVIEW.CodexSystemAuthPolicy(
+                    False, False, "keyring",
+                ),
+            ),
+        ):
+            output = AUTOREVIEW.run_codex(args, self.repo, "same review input")
+        self.assertEqual(output, "clean")
+        self.assertEqual(
+            (self.home / "keyring-trace").read_text(encoding="utf-8").splitlines(),
+            ["exec:direct:True"],
+        )
+
+    def test_managed_auto_preserves_existing_file_account(self) -> None:
+        (self.home / "auth.json").write_text(
+            '{"OPENAI_API_KEY":"synthetic-file-account"}',
+            encoding="utf-8",
+        )
+        (self.home / "direct-login").write_text("synthetic-keyring-account")
+        trace = self.root / "file-auth-trace"
+        binary = write_executable(
+            self.root / "codex-file-auth-fixture.py",
+            r'''#!/usr/bin/env python3
+import os
+from pathlib import Path
+import sys
+
+args = sys.argv[1:]
+home = Path(os.environ["CODEX_HOME"])
+flags = [args[index + 1] for index, value in enumerate(args[:-1]) if value == "-c"]
+stores = [value.split("=", 1)[1].strip('"') for value in flags
+          if value.startswith("cli_auth_credentials_store=")]
+store = stores[-1] if stores else "auto"
+file_present = (home / "auth.json").is_file()
+keyring_present = (home / "direct-login").exists()
+present = (
+    (store == "file" and file_present)
+    or (store == "auto" and (keyring_present or file_present))
+)
+kind = "login" if args[-2:] == ["login", "status"] else "exec"
+with Path(os.environ["AUTOREVIEW_FAKE_AUTH_TRACE"]).open("a", encoding="utf-8") as output:
+    output.write(f"{kind}:{store}:{present}:{keyring_present}\n")
+if kind == "login":
+    print("Logged in" if present else "Not logged in", file=sys.stderr)
+    raise SystemExit(0 if present else 1)
+if not present:
+    print("Not logged in", file=sys.stderr)
+    raise SystemExit(1)
+output_path = Path(args[args.index("--output-last-message") + 1])
+output_path.write_text("clean", encoding="utf-8")
+''',
+        )
+        with mock.patch.object(sys, "argv", [
+            "autoreview", "--no-web-search", "--codex-no-fallback",
+            "--codex-bin", str(binary), "--model", "proof-model",
+            "--engine-timeout-seconds", "30",
+        ]):
+            args = AUTOREVIEW.reviewer_args(AUTOREVIEW.parse_args())[0]
+        with (
+            mock.patch.dict(os.environ, {"AUTOREVIEW_FAKE_AUTH_TRACE": str(trace)}),
+            mock.patch.object(AUTOREVIEW, "ensure_codex_isolation_supported"),
+            mock.patch.object(
+                AUTOREVIEW,
+                "codex_system_auth_policy",
+                return_value=AUTOREVIEW.CodexSystemAuthPolicy(
+                    True, False, "auto",
+                ),
+            ),
+        ):
+            output = AUTOREVIEW.run_codex(args, self.repo, "same review input")
+        self.assertEqual(output, "clean")
+        self.assertEqual(
+            trace.read_text(encoding="utf-8").splitlines(),
+            ["exec:file:True:False"],
+        )
+
+    def test_login_probe_timeout_keeps_subscription_first(self) -> None:
+        commands, notice, output = self.run_codex_attempts(
+            [], configured=False, login_probe_timeout=True,
+        )
+        self.assertEqual(output, "clean")
+        self.assertEqual(len(commands), 1)
+        self.assertNotIn('model_provider="review_api"', commands[0])
+        self.assertEqual(notice, "")
+
+    def test_no_configured_provider_with_unknown_login_starts_subscription(self) -> None:
         commands, notice, output = self.run_codex_attempts([], configured=False)
         self.assertEqual(output, "clean")
+        self.assertEqual(len(commands), 1)
+        self.assertNotIn('model_provider="review_api"', commands[0])
+        self.assertEqual(notice, "")
+
+    def test_no_configured_provider_and_missing_login_stops_before_review(self) -> None:
+        commands, notice, _output = self.run_codex_attempts(
+            [], configured=False, login_missing=True,
+        )
+        self.assertEqual(commands, [])
+        self.assertEqual(notice, "")
+
+    def test_environment_auth_keeps_default_route_after_missing_login(self) -> None:
+        commands, notice, _output = self.run_codex_attempts(
+            [], configured=False, login_missing=True, environment_auth=True,
+        )
+        self.assertEqual(len(commands), 1)
+        self.assertNotIn('model_provider="review_api"', commands[0])
+        self.assertEqual(notice, "")
+
+    def test_forced_login_method_applies_to_environment_credentials(self) -> None:
+        for method, expected_attempts in (("chatgpt", 0), ("api", 1)):
+            with self.subTest(method=method):
+                commands, notice, _output = self.run_codex_attempts(
+                    [], configured=False, login_missing=True, environment_auth=True,
+                    forced_login_method=method,
+                )
+                self.assertEqual(len(commands), expected_attempts)
+                self.assertEqual(notice, "")
+
+    def test_managed_login_policy_applies_to_environment_credentials(self) -> None:
+        commands, notice, _output = self.run_codex_attempts(
+            [], configured=False, login_missing=True, environment_auth=True,
+            managed_api_allowed=False,
+        )
+        self.assertEqual(commands, [])
+        self.assertEqual(notice, "")
+
+    def test_unknown_login_policy_keeps_native_route(self) -> None:
+        for environment_auth in (False, True):
+            with self.subTest(environment_auth=environment_auth):
+                commands, notice, _output = self.run_codex_attempts(
+                    [], configured=False, login_missing=True,
+                    environment_auth=environment_auth, policy_unavailable=True,
+                )
+                self.assertEqual(len(commands), 1)
+                self.assertNotIn('model_provider="review_api"', commands[0])
+                self.assertEqual(notice, "")
+
+    def test_managed_provider_owns_auth_before_account_refusal(self) -> None:
+        commands, notice, _output = self.run_codex_attempts(
+            [], configured=False, login_missing=True,
+            environment_key="OPENAI_API_KEY", managed_api_allowed=False,
+            managed_provider_owns_auth=True,
+        )
         self.assertEqual(len(commands), 1)
         self.assertNotIn('model_provider="review_api"', commands[0])
         self.assertEqual(notice, "")
