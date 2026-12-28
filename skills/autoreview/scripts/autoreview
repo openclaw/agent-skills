@@ -2149,6 +2149,7 @@ def run_with_heartbeat(
     env: dict[str, str] | None = None,
     engine_stage: EngineStage | None = None,
     stop_on_output: Callable[[str, str], bool] | None = None,
+    max_capture_bytes: int | None = None,
 ) -> subprocess.CompletedProcess[str]:
     deadline = EngineRuntimeDeadline(label, max_runtime_seconds)
     if stream_output or stop_on_output is not None:
@@ -2163,6 +2164,7 @@ def run_with_heartbeat(
             env=env,
             engine_stage=engine_stage,
             stop_on_output=stop_on_output,
+            max_capture_bytes=max_capture_bytes,
         )
     started = time.monotonic()
     with deferred_owned_process_signals():
@@ -2232,6 +2234,7 @@ def run_with_stream(
     env: dict[str, str] | None = None,
     engine_stage: EngineStage | None = None,
     stop_on_output: Callable[[str, str], bool] | None = None,
+    max_capture_bytes: int | None = None,
 ) -> subprocess.CompletedProcess[str]:
     stdout_parts: list[str] = []
     terminal = "collector_failure"
@@ -2272,6 +2275,7 @@ def run_with_stream(
                 engine_stage=engine_stage,
                 stdout_parts=stdout_parts,
                 stop_on_output=stop_on_output,
+                max_capture_bytes=max_capture_bytes,
             )
             terminal = "engine_timeout" if isinstance(result, TimedOutEngineProcess) else "returned"
             return result
@@ -2333,14 +2337,51 @@ def collect_streamed_process(
     stdout_parts: list[str] | None = None,
     engine_stage: EngineStage | None = None,
     stop_on_output: Callable[[str, str], bool] | None = None,
+    max_capture_bytes: int | None = None,
 ) -> subprocess.CompletedProcess[str]:
     started = time.monotonic()
     events: queue.Queue[tuple[str, str | None]] = queue.Queue()
     reader_cancelled = threading.Event()
+    capture_lock = threading.Lock()
+    capture_remaining = max_capture_bytes
     stdout_parts = [] if stdout_parts is None else stdout_parts
     stderr_parts: list[str] = []
 
     def read_stream(name: str, stream: Any) -> None:
+        nonlocal capture_remaining
+        if max_capture_bytes is not None:
+            decoder = codecs.getincrementaldecoder(SUBPROCESS_TEXT_ENCODING)(
+                errors=SUBPROCESS_TEXT_ERRORS,
+            )
+            try:
+                for raw in iter(
+                    lambda: os.read(
+                        stream.fileno(), min(BLOCK_BYTES, max_capture_bytes + 1),
+                    ),
+                    b"",
+                ):
+                    if reader_cancelled.is_set():
+                        break
+                    with capture_lock:
+                        assert capture_remaining is not None
+                        kept = raw[:capture_remaining]
+                        capture_remaining -= len(kept)
+                        exceeded = len(kept) != len(raw)
+                    decoded = decoder.decode(kept, final=exceeded)
+                    if decoded:
+                        events.put((name, decoded))
+                    if exceeded:
+                        events.put(("capture_limit", ""))
+                        break
+                else:
+                    decoded = decoder.decode(b"", final=True)
+                    if decoded:
+                        events.put((name, decoded))
+            finally:
+                stream.close()
+                if not reader_cancelled.is_set():
+                    events.put((name, None))
+            return
         pending: list[str] = []
         try:
             for part in iter(lambda: stream.readline(BLOCK_BYTES), ""):
@@ -2415,6 +2456,13 @@ def collect_streamed_process(
         if line is None:
             open_streams -= 1
             continue
+        if name == "capture_limit":
+            reader_cancelled.set()
+            terminate_process_group(proc)
+            return subprocess.CompletedProcess(
+                args, 1, "".join(stdout_parts),
+                "".join(stderr_parts) + "\nauth status output limit exceeded",
+            )
         if name == "stdout":
             stdout_parts.append(line)
         else:
@@ -6246,7 +6294,6 @@ def codex_system_auth_policy() -> CodexSystemAuthPolicy | None:
     if macos_managed_config is not None:
         configs.append((macos_managed_config, True))
     encrypted_keyring = os.name == "nt"
-    provider: str | None = None
     provider_may_own_auth = False
     managed_credential_store: str | None = None
     api_login_allowed: bool | None = None
@@ -6263,7 +6310,9 @@ def codex_system_auth_policy() -> CodexSystemAuthPolicy | None:
         if configured_provider is not None and not isinstance(configured_provider, str):
             return None
         if isinstance(configured_provider, str):
-            provider = configured_provider
+            provider_may_own_auth = (
+                provider_may_own_auth or configured_provider != "openai"
+            )
         configured_store = config.get("cli_auth_credentials_store")
         if managed and configured_store is not None:
             if (
@@ -6289,7 +6338,7 @@ def codex_system_auth_policy() -> CodexSystemAuthPolicy | None:
         )
     return CodexSystemAuthPolicy(
         encrypted_keyring,
-        provider_may_own_auth or (provider is not None and provider != "openai"),
+        provider_may_own_auth,
         managed_credential_store,
         api_login_allowed,
     )
@@ -7267,10 +7316,13 @@ def load_codex_auth_fallback_route(
 
 
 AUTH_STATUS_TIMEOUT_SECONDS = 10
+AUTH_STATUS_MAX_OUTPUT_BYTES = 65_536
 
 
-def codex_reviewer_keyring_backend_flag() -> str | None:
-    policy = codex_system_auth_policy()
+def codex_reviewer_keyring_backend_flag(
+    policy: CodexSystemAuthPolicy | None = None,
+) -> str | None:
+    policy = policy or codex_system_auth_policy()
     if policy is None:
         return None
     return f"features.secret_auth_storage={'true' if policy.encrypted_keyring else 'false'}"
@@ -7292,10 +7344,69 @@ def run_auth_status_probe(
             heartbeat_seconds=AUTH_STATUS_TIMEOUT_SECONDS,
             max_runtime_seconds=AUTH_STATUS_TIMEOUT_SECONDS,
             stop_on_output=lambda _name, _line: False,
+            max_capture_bytes=AUTH_STATUS_MAX_OUTPUT_BYTES,
             env=env,
         )
     except (OSError, subprocess.SubprocessError):
         return None
+
+
+def codex_login_probe_is_local_only(
+    repo: Path,
+    *,
+    policy: CodexSystemAuthPolicy,
+    env: dict[str, str],
+    auth_flags: Sequence[str],
+) -> bool:
+    credential_store = policy.managed_credential_store
+    if credential_store is None:
+        for index, flag in enumerate(auth_flags[:-1]):
+            if flag != "-c":
+                continue
+            key, separator, value = auth_flags[index + 1].partition("=")
+            if separator and key.strip() == "cli_auth_credentials_store":
+                credential_store = value.strip().strip('"\'')
+        if credential_store is None:
+            source_home = codex_source_home(repo)
+            config = (
+                load_codex_auth_config(source_home / "config.toml")
+                if source_home is not None else {}
+            )
+            configured_store = config.get("cli_auth_credentials_store")
+            if configured_store is not None and not isinstance(configured_store, str):
+                return False
+            credential_store = configured_store or "file"
+    if credential_store != "file":
+        return False
+    raw_home = env.get("CODEX_HOME", "").strip()
+    if not raw_home:
+        return False
+    auth_path = Path(raw_home) / "auth.json"
+    try:
+        source = auth_path.resolve(strict=True)
+    except FileNotFoundError:
+        return True
+    except (OSError, RuntimeError):
+        return False
+    try:
+        auth = json.loads(read_file_bytes(source, 1_000_000))
+    except (OSError, SystemExit, json.JSONDecodeError):
+        return False
+    if not isinstance(auth, dict):
+        return False
+    mode = auth.get("auth_mode")
+    if mode is not None:
+        return mode in {"chatgpt", "chatgptAuthTokens"}
+    return not any(
+        auth.get(key) is not None
+        for key in (
+            "OPENAI_API_KEY",
+            "agent_identity",
+            "personal_access_token",
+            "bedrock_api_key",
+            "bedrock_access_keys",
+        )
+    )
 
 
 def codex_subscription_login_missing(
@@ -7308,7 +7419,14 @@ def codex_subscription_login_missing(
 ) -> bool:
     if env is None:
         env = safe_engine_env(repo, [Path(codex_bin).parent], engine="codex")
-    backend_flag = codex_reviewer_keyring_backend_flag()
+    policy = codex_system_auth_policy()
+    if policy is None:
+        return False
+    if not codex_login_probe_is_local_only(
+        repo, policy=policy, env=env, auth_flags=auth_flags,
+    ):
+        return False
+    backend_flag = codex_reviewer_keyring_backend_flag(policy)
     if backend_flag is None:
         return False
     command = [

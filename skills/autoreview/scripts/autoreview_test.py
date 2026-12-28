@@ -2895,7 +2895,86 @@ class AutoreviewAuthFallbackTests(unittest.TestCase):
                 )
                 self.assertEqual(kwargs["input_text"], "")
                 self.assertEqual(kwargs["max_runtime_seconds"], 10)
+                self.assertEqual(
+                    kwargs["max_capture_bytes"],
+                    AUTOREVIEW.AUTH_STATUS_MAX_OUTPUT_BYTES,
+                )
                 self.assertIsNotNone(kwargs["stop_on_output"])
+
+    def test_login_probe_skips_credentials_that_can_authenticate_remotely(self) -> None:
+        auth_path = self.home / "auth.json"
+        unsafe_accounts = (
+            {"auth_mode": "personalAccessToken", "personal_access_token": "synthetic"},
+            {"auth_mode": "apikey", "OPENAI_API_KEY": "synthetic"},
+            {"auth_mode": "headers"},
+            {"auth_mode": "agentIdentity", "agent_identity": {"token": "synthetic"}},
+            {"auth_mode": "bedrockApiKey", "bedrock_api_key": "synthetic"},
+            {"auth_mode": "bedrockAccessKeys", "bedrock_access_keys": {"key": "synthetic"}},
+        )
+        for account in unsafe_accounts:
+            with self.subTest(mode=account["auth_mode"]):
+                auth_path.write_text(json.dumps(account), encoding="utf-8")
+                with mock.patch.object(AUTOREVIEW, "run_auth_status_probe") as probe:
+                    self.assertFalse(AUTOREVIEW.codex_subscription_login_missing(
+                        self.repo, "/codex", self.root,
+                    ))
+                probe.assert_not_called()
+        auth_path.write_text(json.dumps({
+            "auth_mode": "chatgpt",
+            "tokens": {"access_token": "synthetic"},
+        }), encoding="utf-8")
+        with mock.patch.object(
+            AUTOREVIEW, "run_auth_status_probe",
+            return_value=subprocess.CompletedProcess([], 1, "", "Not logged in\n"),
+        ) as probe:
+            self.assertTrue(AUTOREVIEW.codex_subscription_login_missing(
+                self.repo, "/codex", self.root,
+            ))
+        probe.assert_called_once()
+
+    def test_login_probe_skips_non_file_credential_stores(self) -> None:
+        env = AUTOREVIEW.safe_engine_env(
+            self.repo, [Path("/codex").parent], engine="codex",
+        )
+        for store in ("auto", "keyring", "ephemeral"):
+            with self.subTest(store=store), mock.patch.object(
+                AUTOREVIEW, "codex_system_auth_policy",
+                return_value=AUTOREVIEW.CodexSystemAuthPolicy(
+                    False, False, managed_credential_store=store,
+                ),
+            ), mock.patch.object(AUTOREVIEW, "run_auth_status_probe") as probe:
+                self.assertFalse(AUTOREVIEW.codex_subscription_login_missing(
+                    self.repo, "/codex", self.root, env=env,
+                ))
+                probe.assert_not_called()
+        with mock.patch.object(
+            AUTOREVIEW, "codex_system_auth_policy",
+            return_value=AUTOREVIEW.CodexSystemAuthPolicy(False, False),
+        ):
+            self.assertFalse(AUTOREVIEW.codex_login_probe_is_local_only(
+                self.repo,
+                policy=AUTOREVIEW.CodexSystemAuthPolicy(False, False),
+                env=env,
+                auth_flags=["-c", 'cli_auth_credentials_store="auto"'],
+            ))
+
+    def test_login_probe_output_limit_terminates_process(self) -> None:
+        script = (
+            "import sys,time; "
+            f"sys.stdout.write('x' * {AUTOREVIEW.AUTH_STATUS_MAX_OUTPUT_BYTES + 1}); "
+            "sys.stdout.flush(); time.sleep(30)"
+        )
+        started = time.monotonic()
+        result = AUTOREVIEW.run_auth_status_probe(
+            [sys.executable, "-c", script], self.root,
+            env=os.environ.copy(), label="bounded login status",
+        )
+        self.assertIsNotNone(result)
+        self.assertLess(time.monotonic() - started, 5)
+        self.assertEqual(result.returncode, 1)
+        self.assertEqual(len(result.stdout), AUTOREVIEW.AUTH_STATUS_MAX_OUTPUT_BYTES)
+        self.assertEqual(result.stderr, "\nauth status output limit exceeded")
+        self.assertFalse(AUTOREVIEW._OWNED_PROCESSES)
 
     def test_system_config_controls_probe_backend_and_provider_eligibility(self) -> None:
         system_config = self.root / "system-config.toml"
@@ -2937,7 +3016,7 @@ class AutoreviewAuthFallbackTests(unittest.TestCase):
                 return_value=subprocess.CompletedProcess([], 1, "", "Not logged in\n"),
             ) as probe:
                 self.assertTrue(AUTOREVIEW.codex_subscription_login_missing(
-                    self.repo, "/codex", self.root, env={},
+                    self.repo, "/codex", self.root,
                 ))
             self.assertIn("features.secret_auth_storage=false", probe.call_args.args[0])
             self.assertTrue(AUTOREVIEW.codex_environment_auth_present(
@@ -2952,7 +3031,7 @@ class AutoreviewAuthFallbackTests(unittest.TestCase):
             )
             self.assertEqual(
                 AUTOREVIEW.codex_system_auth_policy(),
-                AUTOREVIEW.CodexSystemAuthPolicy(True, False, "keyring"),
+                AUTOREVIEW.CodexSystemAuthPolicy(True, True, "keyring"),
             )
             source_auth = self.home / "auth.json"
             source_auth.write_text('{"token":"stale-file-account"}', encoding="utf-8")
@@ -2997,13 +3076,13 @@ class AutoreviewAuthFallbackTests(unittest.TestCase):
             }
             self.assertEqual(
                 AUTOREVIEW.codex_system_auth_policy(),
-                AUTOREVIEW.CodexSystemAuthPolicy(False, False, "auto"),
+                AUTOREVIEW.CodexSystemAuthPolicy(False, True, "auto"),
             )
             mdm_config.return_value = None
             system_config.write_text("invalid TOML [", encoding="utf-8")
             self.assertIsNone(AUTOREVIEW.codex_system_auth_policy())
             self.assertFalse(AUTOREVIEW.codex_subscription_login_missing(
-                self.repo, "/codex", self.root, env={},
+                self.repo, "/codex", self.root,
             ))
 
     def test_macos_managed_config_reads_only_still_forced_preferences(self) -> None:
@@ -3868,7 +3947,7 @@ output_path.write_text("clean", encoding="utf-8")
         self.assertEqual(output, "clean")
         self.assertEqual(
             (self.home / "keyring-trace").read_text(encoding="utf-8").splitlines(),
-            ["login:direct:True", "exec:direct:True"],
+            ["exec:direct:True"],
         )
 
     def test_managed_auto_stages_file_account_instead_of_operator_keyring(self) -> None:
@@ -3927,7 +4006,7 @@ output_path.write_text("clean", encoding="utf-8")
         self.assertEqual(output, "clean")
         self.assertEqual(
             trace.read_text(encoding="utf-8").splitlines(),
-            ["login:file:True:False", "exec:file:True:False"],
+            ["exec:file:True:False"],
         )
 
     def test_login_probe_timeout_keeps_subscription_first(self) -> None:
