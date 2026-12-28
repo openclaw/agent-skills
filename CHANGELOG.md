@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Team Handoff now uses Bash and Node.js for previewing, creating, inspecting and archiving shared Gateway sessions. The installed command and existing profiles work without Python. Before upgrading a legacy message-file installation, follow the [Team Handoff prerequisites](skills/team-handoff/SKILL.md#requirements).
 - Give Dependabot a seven-day cooldown for routine Python and Actions updates. Use one Pillow pin for validation and installed-source checks.
 
 ## 0.12.0 - 2026-12-22
