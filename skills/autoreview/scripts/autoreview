@@ -6752,8 +6752,10 @@ def prepare_codex_runtime_auth(
     return True
 
 
-def prepare_codex_probe_auth(source_auth: Path, runtime_codex_home: Path) -> None:
-    runtime_codex_home.mkdir(parents=True, exist_ok=True)
+def prepare_codex_probe_auth(source_auth: Path, runtime_codex_home: Path) -> bool:
+    if os.name == "nt" and sys.version_info < (3, 11, 10):
+        return False
+    runtime_codex_home.mkdir(mode=0o700, parents=True)
     data = read_file_bytes(source_auth, 1_000_000)
     with open(
         runtime_codex_home / "auth.json",
@@ -6761,6 +6763,7 @@ def prepare_codex_probe_auth(source_auth: Path, runtime_codex_home: Path) -> Non
         opener=lambda path, mode: os.open(path, mode, 0o600),
     ) as output:
         output.write(data)
+    return True
 
 
 def codex_runtime_env(
@@ -7376,7 +7379,6 @@ def codex_login_probe_is_local_only(
                 api_login_allowed is not None
                 and operator_allows_api != api_login_allowed
             ):
-                # Native managed-policy precedence is not reproduced here.
                 return False
             api_login_allowed = operator_allows_api
     api_login_prohibited = api_login_allowed is False
@@ -7743,11 +7745,12 @@ def run_codex(args: argparse.Namespace, repo: Path, prompt: str) -> str:
                 file_auth_source = codex_file_auth_source(repo)
                 if file_auth_source is not None:
                     try:
-                        prepare_codex_probe_auth(file_auth_source, probe_codex_home)
+                        probe_auth_staged = prepare_codex_probe_auth(
+                            file_auth_source, probe_codex_home,
+                        )
                     except (OSError, SystemExit):
                         pass
-                    else:
-                        probe_auth_staged = True
+                    if probe_auth_staged:
                         subscription_env = codex_runtime_env(
                             repo, runtime_root, codex_bin, file_auth_linked=True,
                         )

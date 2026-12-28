@@ -75,6 +75,10 @@ configured provider. Without that provider or a supported API credential in the
 review environment, AutoReview reports `reviewer_unavailable` before it sends the
 prompt. A failed, unsupported or timed-out status check leaves authentication
 unknown and starts the selected route. An explicit provider skips this check.
+An operator login-method setting is projected only when it agrees with managed
+policy; disagreements defer to native Codex. The file probe uses a private copy.
+On Windows Python older than 3.11.10, where mode `0700` does not install a private
+directory ACL, AutoReview skips the copy and starts the selected native route.
 File authentication requires permission to create a symlink in the private
 runtime home (on Windows, enable Developer Mode or grant symlink permission).
 The link lets Codex atomically save sign-ins and refreshed credentials to the

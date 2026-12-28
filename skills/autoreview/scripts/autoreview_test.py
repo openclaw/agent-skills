@@ -2643,6 +2643,28 @@ class AutoreviewAuthFallbackTests(unittest.TestCase):
             f'command = {json.dumps(sys.executable)}\n',
         )
 
+    def test_probe_auth_skips_windows_without_private_directory_mode(self) -> None:
+        source = self.home / "auth.json"
+        source.write_bytes(b'{"auth_mode":"chatgpt"}')
+        destination = self.root / "probe-codex-home"
+        with mock.patch.object(AUTOREVIEW.os, "name", "nt"), mock.patch.object(
+            AUTOREVIEW.sys, "version_info", (3, 11, 9),
+        ):
+            self.assertFalse(AUTOREVIEW.prepare_codex_probe_auth(source, destination))
+        self.assertFalse(destination.exists())
+
+    @unittest.skipIf(os.name == "nt", "POSIX mode assertion")
+    def test_probe_auth_stages_into_private_directory(self) -> None:
+        source = self.home / "auth.json"
+        source.write_bytes(b'{"auth_mode":"chatgpt"}')
+        destination = self.root / "probe-codex-home"
+        self.assertTrue(AUTOREVIEW.prepare_codex_probe_auth(source, destination))
+        self.assertEqual(stat.S_IMODE(destination.stat().st_mode), 0o700)
+        self.assertEqual(
+            stat.S_IMODE((destination / "auth.json").stat().st_mode), 0o600,
+        )
+        self.assertEqual((destination / "auth.json").read_bytes(), source.read_bytes())
+
     def test_route_projects_websocket_transport_and_rejects_non_boolean(self) -> None:
         self.configure_provider(extra="supports_websockets = true\n")
         flags = AUTOREVIEW.load_codex_inference_route(self.repo, ["model_provider=review_api"]).flags
@@ -3876,7 +3898,7 @@ class AutoreviewAuthFallbackTests(unittest.TestCase):
         environment_key: str | None = None,
         policy_unavailable: bool = False,
         managed_provider_owns_auth: bool = False,
-        probe_auth_error: bool = False,
+        probe_auth_error: bool = False, probe_auth_unavailable: bool = False,
     ):
         if configured:
             self.configure_provider()
@@ -3937,7 +3959,7 @@ class AutoreviewAuthFallbackTests(unittest.TestCase):
             credentials["CODEX_API_KEY"] = "synthetic-credential"
         if environment_key is not None:
             credentials[environment_key] = "synthetic-credential"
-        if file_auth_error or probe_auth_error:
+        if file_auth_error or probe_auth_error or probe_auth_unavailable:
             (self.home / "auth.json").write_text(
                 '{"auth_mode":"chatgpt"}', encoding="utf-8",
             )
@@ -3956,13 +3978,17 @@ class AutoreviewAuthFallbackTests(unittest.TestCase):
             )
             raise OSError("probe copy failed")
 
-        probe_auth_stage = (
-            mock.patch.object(
+        if probe_auth_error:
+            probe_auth_stage = mock.patch.object(
                 AUTOREVIEW, "prepare_codex_probe_auth",
                 side_effect=fail_probe_after_create,
             )
-            if probe_auth_error else contextlib.nullcontext()
-        )
+        elif probe_auth_unavailable:
+            probe_auth_stage = mock.patch.object(
+                AUTOREVIEW, "prepare_codex_probe_auth", return_value=False,
+            )
+        else:
+            probe_auth_stage = contextlib.nullcontext()
         login_stage = (
             mock.patch.object(
                 AUTOREVIEW, "codex_subscription_login_missing",
@@ -3997,7 +4023,9 @@ class AutoreviewAuthFallbackTests(unittest.TestCase):
                 output = str(exc)
             except OSError as exc:
                 output = exc
-            expected_probe_calls = int(not explicit and not probe_auth_error)
+            expected_probe_calls = int(
+                not explicit and not probe_auth_error and not probe_auth_unavailable
+            )
             self.assertEqual(probe.call_count, expected_probe_calls)
             if probe.call_count:
                 self.assertEqual(probe.call_args.args[0], self.repo)
@@ -4023,6 +4051,14 @@ class AutoreviewAuthFallbackTests(unittest.TestCase):
 
         commands, notice, output = self.run_codex_attempts(
             [], probe_auth_error=True, inspect_attempt=inspect,
+        )
+        self.assertEqual(output, "clean")
+        self.assertEqual(len(commands), 1)
+        self.assertEqual(notice, "")
+
+    def test_unavailable_private_probe_preserves_native_route(self) -> None:
+        commands, notice, output = self.run_codex_attempts(
+            [], probe_auth_unavailable=True,
         )
         self.assertEqual(output, "clean")
         self.assertEqual(len(commands), 1)
