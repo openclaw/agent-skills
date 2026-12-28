@@ -6001,6 +6001,7 @@ class CodexSystemAuthPolicy(NamedTuple):
     managed_forced_login_method: str | None = None
     default_forced_login_method: str | None = None
     workspace_restrictions_present: bool = False
+    default_credential_store: str | None = None
 
 
 def codex_windows_program_data_path() -> Path:
@@ -6258,6 +6259,7 @@ def codex_system_auth_policy() -> CodexSystemAuthPolicy | None:
     encrypted_keyring = os.name == "nt"
     provider_may_own_auth = False
     managed_credential_store: str | None = None
+    default_credential_store: str | None = None
     api_login_allowed: bool | None = None
     chatgpt_login_allowed: bool | None = None
     managed_forced_login_method: str | None = None
@@ -6296,6 +6298,8 @@ def codex_system_auth_policy() -> CodexSystemAuthPolicy | None:
             )
         if managed and configured_store is not None:
             managed_credential_store = configured_store
+        if not managed and configured_store is not None:
+            default_credential_store = configured_store
         allowed_login_methods = config.get("allowed_login_methods")
         if requirements and allowed_login_methods is not None:
             if not isinstance(allowed_login_methods, list) or not all(
@@ -6335,6 +6339,7 @@ def codex_system_auth_policy() -> CodexSystemAuthPolicy | None:
         managed_forced_login_method,
         default_forced_login_method,
         workspace_restrictions_present,
+        default_credential_store,
     )
 
 
@@ -6387,6 +6392,30 @@ def codex_auth_config_flags(
         if normalized_workspace_ids:
             flags.extend(["-c", f"forced_chatgpt_workspace_id={toml_value(normalized_workspace_ids)}"])
     return flags
+
+
+def codex_auth_flag_value(auth_flags: Sequence[str], key: str) -> str | None:
+    selected: str | None = None
+    for index, flag in enumerate(auth_flags[:-1]):
+        if flag != "-c":
+            continue
+        name, separator, value = auth_flags[index + 1].partition("=")
+        if separator and name.strip() == key:
+            selected = value.strip().strip('"\'')
+    return selected
+
+
+def codex_effective_credential_store(
+    policy: CodexSystemAuthPolicy,
+    configured_store: str | None,
+    auth_flags: Sequence[str] = (),
+) -> str | None:
+    return (
+        policy.managed_credential_store
+        or codex_auth_flag_value(auth_flags, "cli_auth_credentials_store")
+        or configured_store
+        or policy.default_credential_store
+    )
 
 
 def codex_auth_helper_home(repo: Path) -> Path:
@@ -6745,14 +6774,11 @@ def codex_file_auth_source(repo: Path) -> Path | None:
     if source_home is None:
         return None
     system_policy = codex_system_auth_policy()
-    if (
-        system_policy is None
-        or system_policy.managed_credential_store not in {None, "file"}
-    ):
+    if system_policy is None:
         return None
     config = load_codex_auth_config(source_home / "config.toml")
     credential_store = config.get("cli_auth_credentials_store")
-    if credential_store not in {None, "file"}:
+    if credential_store not in {None, "auto", "file", "keyring", "ephemeral"}:
         return None
     source_auth = source_home / "auth.json"
     try:
@@ -6768,7 +6794,24 @@ def codex_file_auth_source(repo: Path) -> Path | None:
         return None
     if not isinstance(parsed, dict):
         return None
-    return source_auth
+    effective_store = codex_effective_credential_store(
+        system_policy, credential_store,
+    )
+    if effective_store == "file" or (
+        effective_store is None and not system_policy.nonfile_credential_store
+    ):
+        return source_auth
+    if (
+        effective_store == "auto"
+        and system_policy.managed_credential_store == "auto"
+        and codex_file_account_allowed_by_policy(
+            parsed,
+            system_policy,
+            codex_auth_config_flags(repo, config=config),
+        )
+    ):
+        return source_auth
+    return None
 
 
 def codex_file_auth_path_present(repo: Path) -> bool:
@@ -7375,23 +7418,25 @@ def run_auth_status_probe(
         return None
 
 
+def codex_effective_forced_login_method(
+    policy: CodexSystemAuthPolicy,
+    auth_flags: Sequence[str],
+) -> str | None:
+    forced_login_method = policy.managed_forced_login_method
+    if forced_login_method is None:
+        forced_login_method = codex_auth_flag_value(
+            auth_flags, "forced_login_method",
+        )
+    if forced_login_method is None:
+        forced_login_method = policy.default_forced_login_method
+    return forced_login_method
+
+
 def codex_effective_api_login_allowed(
     policy: CodexSystemAuthPolicy,
     auth_flags: Sequence[str],
 ) -> tuple[bool | None, bool]:
-    forced_login_method = policy.managed_forced_login_method
-    for index, flag in enumerate(auth_flags[:-1]):
-        if flag != "-c":
-            continue
-        key, separator, value = auth_flags[index + 1].partition("=")
-        if (
-            forced_login_method is None
-            and separator
-            and key.strip() == "forced_login_method"
-        ):
-            forced_login_method = value.strip().strip('"\'')
-    if forced_login_method is None:
-        forced_login_method = policy.default_forced_login_method
+    forced_login_method = codex_effective_forced_login_method(policy, auth_flags)
     if forced_login_method is None:
         return policy.api_login_allowed, True
     forced_api = forced_login_method == "api"
@@ -7404,6 +7449,65 @@ def codex_effective_api_login_allowed(
     return forced_api, True
 
 
+def codex_file_account_allowed_by_policy(
+    auth: dict[str, Any],
+    policy: CodexSystemAuthPolicy,
+    auth_flags: Sequence[str],
+) -> bool:
+    if (
+        policy.workspace_restrictions_present
+        or codex_auth_flag_value(auth_flags, "forced_chatgpt_workspace_id")
+        is not None
+    ):
+        return False
+    if any(
+        auth.get(key) is not None
+        for key in (
+            "agent_identity",
+            "personal_access_token",
+            "bedrock_api_key",
+            "bedrock_access_keys",
+        )
+    ):
+        return False
+    mode = auth.get("auth_mode")
+    if mode is not None and not isinstance(mode, str):
+        return False
+    api_key = auth.get("OPENAI_API_KEY")
+    tokens = auth.get("tokens")
+    if (
+        mode in {"chatgpt", "chatgptAuthTokens"}
+        and isinstance(tokens, dict)
+        and tokens
+    ):
+        account_method = "chatgpt"
+    elif (
+        mode in {None, "apikey"}
+        and isinstance(api_key, str)
+        and bool(api_key)
+        and tokens is None
+    ):
+        account_method = "api"
+    elif (
+        mode is None
+        and api_key is None
+        and isinstance(tokens, dict)
+        and bool(tokens)
+    ):
+        account_method = "chatgpt"
+    else:
+        return False
+    forced_method = codex_effective_forced_login_method(policy, auth_flags)
+    if forced_method is not None and forced_method != account_method:
+        return False
+    allowed = (
+        policy.api_login_allowed
+        if account_method == "api"
+        else policy.chatgpt_login_allowed
+    )
+    return allowed is not False
+
+
 def codex_login_probe_is_local_only(
     repo: Path,
     *,
@@ -7413,13 +7517,6 @@ def codex_login_probe_is_local_only(
 ) -> bool:
     if policy.managed_credential_store not in {None, "file"}:
         return False
-    selected_store: str | None = None
-    for index, flag in enumerate(auth_flags[:-1]):
-        if flag != "-c":
-            continue
-        key, separator, value = auth_flags[index + 1].partition("=")
-        if separator and key.strip() == "cli_auth_credentials_store":
-            selected_store = value.strip().strip('"\'')
     source_home = codex_source_home(repo)
     config = (
         load_codex_auth_config(source_home / "config.toml")
@@ -7428,10 +7525,8 @@ def codex_login_probe_is_local_only(
     configured_store = config.get("cli_auth_credentials_store")
     if configured_store is not None and not isinstance(configured_store, str):
         return False
-    effective_store = (
-        policy.managed_credential_store
-        or selected_store
-        or configured_store
+    effective_store = codex_effective_credential_store(
+        policy, configured_store, auth_flags,
     )
     if effective_store is not None and effective_store != "file":
         return False
@@ -7506,7 +7601,6 @@ def codex_file_api_login_definitely_excluded(
     configured_store = config.get("cli_auth_credentials_store")
     if configured_store is not None and not isinstance(configured_store, str):
         return False
-    selected_store: str | None = None
     if (
         policy.workspace_restrictions_present
         or "forced_chatgpt_workspace_id" in config
@@ -7518,12 +7612,8 @@ def codex_file_api_login_definitely_excluded(
         key, separator, value = auth_flags[index + 1].partition("=")
         if separator and key.strip() == "forced_chatgpt_workspace_id":
             return False
-        if separator and key.strip() == "cli_auth_credentials_store":
-            selected_store = value.strip().strip('"\'')
-    effective_store = (
-        policy.managed_credential_store
-        or selected_store
-        or configured_store
+    effective_store = codex_effective_credential_store(
+        policy, configured_store, auth_flags,
     )
     if effective_store not in ({"file", "auto"} if allow_auto_store else {"file"}):
         return False
@@ -7937,11 +8027,6 @@ def run_codex(args: argparse.Namespace, repo: Path, prompt: str) -> str:
                 and system_policy is not None
                 and not system_policy.provider_may_own_auth
             ):
-                # CODEX_HOME must stay on the operator's namespace for native
-                # keyring/auto selection. Pin the built-in subscription backend
-                # so an auth-only operator fallback selector cannot become an
-                # incomplete provider after --ignore-user-config strips its
-                # definition from the isolated reviewer.
                 native_flags = [*route.flags, "-c", 'model_provider="openai"']
                 if auth_fallback is not None:
                     provider, fallback_route = auth_fallback
@@ -7951,10 +8036,6 @@ def run_codex(args: argparse.Namespace, repo: Path, prompt: str) -> str:
                         if flag.startswith(name_prefix)
                     ]
                     if len(name_flags) == 1:
-                        # Codex 0.164 on Windows can retain the fallback's
-                        # provider table while --ignore-user-config removes its
-                        # display name. Keep that unselected table valid without
-                        # projecting its endpoint or authentication helper.
                         native_flags.extend(["-c", name_flags[0]])
                 route = CodexInferenceRoute(
                     native_flags,
@@ -7999,8 +8080,7 @@ def run_codex(args: argparse.Namespace, repo: Path, prompt: str) -> str:
                         "-c", file_store_flag,
                     ])
                 managed_auto_file_api_excluded = (
-                    auth_fallback is not None
-                    and system_policy is not None
+                    system_policy is not None
                     and system_policy.encrypted_keyring
                     and system_policy.managed_credential_store == "auto"
                     and file_auth_path_present
@@ -8012,9 +8092,6 @@ def run_codex(args: argparse.Namespace, repo: Path, prompt: str) -> str:
                     )
                 )
                 if managed_auto_file_api_excluded:
-                    # Preserve Windows auto-store keyring selection without
-                    # letting native Codex select and log out the policy-excluded
-                    # file API account before the provider retry.
                     keyring_flags = [
                         "-c", 'cli_auth_credentials_store="keyring"',
                         "-c", "features.secret_auth_storage=true",

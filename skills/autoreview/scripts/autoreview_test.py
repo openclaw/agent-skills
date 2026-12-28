@@ -3210,6 +3210,17 @@ class AutoreviewAuthFallbackTests(unittest.TestCase):
                 AUTOREVIEW.CodexSystemAuthPolicy(os.name == "nt", False),
             )
             system_config.write_text(
+                'cli_auth_credentials_store = "file"\n',
+                encoding="utf-8",
+            )
+            self.assertEqual(
+                AUTOREVIEW.codex_system_auth_policy(),
+                AUTOREVIEW.CodexSystemAuthPolicy(
+                    os.name == "nt", False,
+                    default_credential_store="file",
+                ),
+            )
+            system_config.write_text(
                 'cli_auth_credentials_store = "keyring"\n',
                 encoding="utf-8",
             )
@@ -3218,6 +3229,7 @@ class AutoreviewAuthFallbackTests(unittest.TestCase):
                 AUTOREVIEW.CodexSystemAuthPolicy(
                     os.name == "nt", False,
                     nonfile_credential_store=True,
+                    default_credential_store="keyring",
                 ),
             )
             with mock.patch.object(AUTOREVIEW, "run_auth_status_probe") as probe:
@@ -4121,7 +4133,7 @@ class AutoreviewAuthFallbackTests(unittest.TestCase):
     def run_codex_attempts(
         self, failures: list[str], *, explicit: bool = False,
         login_missing: bool = False, configured: bool = True,
-        credential_store: str = "file", inspect_attempt=None,
+        credential_store: str | None = "file", inspect_attempt=None,
         no_fallback: bool = False, fallback_model: str | None = None,
         failure_stdout: bool = False, environment_auth: bool = False,
         file_auth_error: bool = False, forced_login_method: str | None = None,
@@ -4136,6 +4148,7 @@ class AutoreviewAuthFallbackTests(unittest.TestCase):
         symlink_auth: bool = False, file_api_auth: bool = False,
         malformed_file_api_auth: bool = False,
         managed_credential_store: str | None = None,
+        default_credential_store: str | None = None,
         encrypted_keyring: bool = False,
         expect_file_auth_guard: bool = False,
     ):
@@ -4143,7 +4156,8 @@ class AutoreviewAuthFallbackTests(unittest.TestCase):
             self.configure_provider()
             config_path = self.home / "config.toml"
             config_path.write_text(
-                f'cli_auth_credentials_store = "{credential_store}"\n'
+                (f'cli_auth_credentials_store = "{credential_store}"\n'
+                 if credential_store is not None else "")
                 + (f'forced_login_method = "{forced_login_method}"\n' if forced_login_method else "")
                 + config_path.read_text(),
             )
@@ -4284,6 +4298,7 @@ class AutoreviewAuthFallbackTests(unittest.TestCase):
                             chatgpt_login_allowed=managed_chatgpt_allowed,
                             managed_forced_login_method=managed_forced_login_method,
                             default_forced_login_method=default_forced_login_method,
+                            default_credential_store=default_credential_store,
                         )
                     ),
                 ), \
@@ -4503,6 +4518,44 @@ class AutoreviewAuthFallbackTests(unittest.TestCase):
             "retrying on configured provider review_api\n",
         )
 
+    def test_managed_auto_no_fallback_protects_excluded_file_account(self) -> None:
+        commands, notice, output = self.run_codex_attempts(
+            ["Not logged in. Run `codex login` or set CODEX_API_KEY"],
+            no_fallback=True, file_api_auth=True, credential_store="auto",
+            forced_login_method="chatgpt", managed_api_allowed=True,
+            managed_chatgpt_allowed=True, managed_credential_store="auto",
+            encrypted_keyring=True, expect_file_auth_guard=True,
+        )
+        self.assertEqual(len(commands), 1)
+        self.assertIn('cli_auth_credentials_store="keyring"', commands[0])
+        self.assertIn("authentication", output)
+        self.assertEqual(notice, "")
+        self.assertEqual(
+            (self.home / "auth.json").read_text(encoding="utf-8"),
+            '{"auth_mode":"apikey","OPENAI_API_KEY":"synthetic-file-key"}',
+        )
+
+    def test_system_file_default_selects_fallback_before_symlinked_auth(self) -> None:
+        target = self.root / "operator-auth-target.json"
+        commands, notice, output = self.run_codex_attempts(
+            [], credential_store=None, symlink_auth=True, file_api_auth=True,
+            default_credential_store="file",
+            default_forced_login_method="chatgpt",
+            managed_api_allowed=True, managed_chatgpt_allowed=True,
+        )
+        self.assertEqual(output, "clean")
+        self.assertEqual(len(commands), 1)
+        self.assertIn('model_provider="review_api"', commands[0])
+        self.assertTrue((self.home / "auth.json").is_symlink())
+        self.assertEqual(
+            target.read_text(encoding="utf-8"),
+            '{"auth_mode":"apikey","OPENAI_API_KEY":"synthetic-file-key"}',
+        )
+        self.assertEqual(
+            notice,
+            "codex auth: no subscription login; using configured provider review_api\n",
+        )
+
     def test_no_fallback_missing_login_stops_before_review(self) -> None:
         commands, notice, _output = self.run_codex_attempts(
             [], login_missing=True, no_fallback=True,
@@ -4715,7 +4768,7 @@ output_path.write_text("clean", encoding="utf-8")
             ["exec:direct:True"],
         )
 
-    def test_managed_auto_keeps_native_operator_account_selection(self) -> None:
+    def test_managed_auto_preserves_existing_file_account(self) -> None:
         (self.home / "auth.json").write_text(
             '{"OPENAI_API_KEY":"synthetic-file-account"}',
             encoding="utf-8",
@@ -4775,7 +4828,7 @@ output_path.write_text("clean", encoding="utf-8")
         self.assertEqual(output, "clean")
         self.assertEqual(
             trace.read_text(encoding="utf-8").splitlines(),
-            ["exec:auto:True:True"],
+            ["exec:file:True:False"],
         )
 
     def test_login_probe_timeout_keeps_subscription_first(self) -> None:
