@@ -58,6 +58,16 @@ DRAFT_REPORT = {
 }
 
 
+def write_executable(path: Path, text: str) -> Path:
+    path.write_text(text, encoding="utf-8")
+    path.chmod(0o755)
+    if os.name != "nt":
+        return path
+    wrapper = path.with_name(f"{path.name}.cmd")
+    wrapper.write_text(f'@echo off\r\n"{sys.executable}" "{path}" %*\r\n', encoding="utf-8")
+    return wrapper
+
+
 class AutoreviewVersionTests(unittest.TestCase):
     def test_unused_engine_environment_does_not_block_explicit_selection(self):
         with mock.patch.dict(os.environ, {"CLAUDE_BIN": "", "CODEX_BIN": "custom-codex"}), \
@@ -3766,8 +3776,6 @@ class AutoreviewAuthFallbackTests(unittest.TestCase):
         self.assertEqual(notice, "")
 
     def test_probe_and_reviewer_keep_existing_encrypted_keyring_account(self) -> None:
-        from skills.autoreview.tests.test_autoreview_hardening import write_executable
-
         (self.home / "config.toml").write_text(
             'cli_auth_credentials_store = "keyring"\n'
             "[features]\n"
