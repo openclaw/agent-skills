@@ -6145,8 +6145,8 @@ def codex_system_auth_policy() -> CodexSystemAuthPolicy | None:
     legacy_path = codex_legacy_managed_config_path()
     paths = [
         (codex_system_config_path(), False),
-        (codex_system_requirements_path(), True),
         (legacy_path, True),
+        (codex_system_requirements_path(), True),
     ]
     configs: list[tuple[dict[str, Any], bool]] = []
     for path, managed in paths:
@@ -6215,7 +6215,10 @@ def codex_system_auth_policy() -> CodexSystemAuthPolicy | None:
             api_login_allowed = "api" in allowed_login_methods
         forced_login_method = config.get("forced_login_method")
         if forced_login_method is not None:
-            if forced_login_method not in {"api", "chatgpt"}:
+            if (
+                not isinstance(forced_login_method, str)
+                or forced_login_method not in {"api", "chatgpt"}
+            ):
                 return None
             api_login_allowed = forced_login_method == "api"
         provider_may_own_auth = provider_may_own_auth or any(
@@ -6655,7 +6658,7 @@ def codex_file_auth_source(repo: Path) -> Path | None:
     try:
         data = read_file_bytes(source_auth, 1_000_000)
         parsed = json.loads(data)
-    except (OSError, SystemExit, json.JSONDecodeError):
+    except (OSError, SystemExit, UnicodeError, json.JSONDecodeError):
         return None
     if not isinstance(parsed, dict):
         return None
@@ -6681,6 +6684,17 @@ def prepare_codex_runtime_auth(
             "discarding refreshed credentials"
         ) from exc
     return True
+
+
+def prepare_codex_probe_auth(source_auth: Path, runtime_codex_home: Path) -> None:
+    runtime_codex_home.mkdir(parents=True, exist_ok=True)
+    data = read_file_bytes(source_auth, 1_000_000)
+    with open(
+        runtime_codex_home / "auth.json",
+        "xb",
+        opener=lambda path, mode: os.open(path, mode, 0o600),
+    ) as output:
+        output.write(data)
 
 
 def codex_runtime_env(
@@ -7281,7 +7295,7 @@ def codex_login_probe_is_local_only(
         return False
     try:
         auth = json.loads(read_file_bytes(source, 1_000_000))
-    except (OSError, SystemExit, json.JSONDecodeError):
+    except (OSError, SystemExit, UnicodeError, json.JSONDecodeError):
         return False
     if not isinstance(auth, dict):
         return False
@@ -7363,7 +7377,13 @@ def codex_environment_auth_present(
         if separator and key.strip() == "forced_login_method":
             forced_login_method = value.strip().strip('"\'')
     if forced_login_method is not None:
-        return forced_login_method == "api" and has_codex_api_key
+        operator_allows_api = forced_login_method == "api"
+        if (
+            system_policy.api_login_allowed is not None
+            and operator_allows_api != system_policy.api_login_allowed
+        ):
+            return True
+        return operator_allows_api and has_codex_api_key
     return has_codex_api_key and system_policy.api_login_allowed is not False
 
 
@@ -7617,6 +7637,7 @@ def run_codex(args: argparse.Namespace, repo: Path, prompt: str) -> str:
             codex_bin = resolve_command(args.codex_bin, repo)
             file_auth_source: Path | None = None
             file_auth_linked = False
+            probe_auth_staged = False
             if not command_auth:
                 source_codex_home = codex_source_home(repo)
                 runtime_codex_home.mkdir(parents=True, exist_ok=True)
@@ -7629,13 +7650,15 @@ def run_codex(args: argparse.Namespace, repo: Path, prompt: str) -> str:
                 login_auth_flags = list(route[0])
                 file_auth_source = codex_file_auth_source(repo)
                 if file_auth_source is not None:
-                    file_auth_linked = prepare_codex_runtime_auth(
-                        repo, runtime_codex_home,
-                    )
-                if file_auth_linked:
-                    subscription_env = codex_runtime_env(
-                        repo, runtime_root, codex_bin, file_auth_linked=True,
-                    )
+                    try:
+                        prepare_codex_probe_auth(file_auth_source, runtime_codex_home)
+                    except (OSError, SystemExit):
+                        pass
+                    else:
+                        probe_auth_staged = True
+                        subscription_env = codex_runtime_env(
+                            repo, runtime_root, codex_bin, file_auth_linked=True,
+                        )
                 file_store_flag = 'cli_auth_credentials_store="file"'
                 if (
                     file_auth_source is not None
@@ -7644,9 +7667,12 @@ def run_codex(args: argparse.Namespace, repo: Path, prompt: str) -> str:
                     login_auth_flags.extend([
                         "-c", file_store_flag,
                     ])
-                if not command_auth and codex_subscription_login_missing(
-                    repo, codex_bin, temp_root, env=subscription_env,
-                    auth_flags=login_auth_flags,
+                if (
+                    (file_auth_source is None or probe_auth_staged)
+                    and codex_subscription_login_missing(
+                        repo, codex_bin, temp_root, env=subscription_env,
+                        auth_flags=login_auth_flags,
+                    )
                 ):
                     if auth_fallback is not None:
                         provider, route = auth_fallback
@@ -7664,6 +7690,8 @@ def run_codex(args: argparse.Namespace, repo: Path, prompt: str) -> str:
                             "configured provider or credential environment is available; "
                             "sign in to Codex or configure an approved provider, then retry"
                         )
+                if not command_auth and probe_auth_staged:
+                    (runtime_codex_home / "auth.json").unlink(missing_ok=True)
             auth_config = prepare_codex_inference_config(route, runtime_root)
             auth_config = stage_codex_auth_helper(repo, runtime_root, auth_config)
             file_auth_linked = bool(

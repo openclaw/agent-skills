@@ -2933,6 +2933,12 @@ class AutoreviewAuthFallbackTests(unittest.TestCase):
                 self.repo, "/codex", self.root,
             ))
         probe.assert_called_once()
+        auth_path.write_bytes(b"\xff")
+        with mock.patch.object(AUTOREVIEW, "run_auth_status_probe") as probe:
+            self.assertFalse(AUTOREVIEW.codex_subscription_login_missing(
+                self.repo, "/codex", self.root,
+            ))
+        probe.assert_not_called()
 
     def test_login_probe_skips_non_file_credential_stores(self) -> None:
         env = AUTOREVIEW.safe_engine_env(
@@ -3056,6 +3062,18 @@ class AutoreviewAuthFallbackTests(unittest.TestCase):
             source_auth = self.home / "auth.json"
             source_auth.write_text('{"token":"stale-file-account"}', encoding="utf-8")
             self.assertIsNone(AUTOREVIEW.codex_file_auth_source(self.repo))
+            system_requirements.write_text(
+                'cli_auth_credentials_store = "auto"\n',
+                encoding="utf-8",
+            )
+            self.assertEqual(
+                AUTOREVIEW.codex_system_auth_policy(),
+                AUTOREVIEW.CodexSystemAuthPolicy(
+                    True, True, "auto", nonfile_credential_store=True,
+                ),
+            )
+            self.assertEqual(AUTOREVIEW.codex_file_auth_source(self.repo), source_auth)
+            system_requirements.unlink()
             legacy_config.write_text(
                 'cli_auth_credentials_store = "file"\n',
                 encoding="utf-8",
@@ -3091,6 +3109,11 @@ class AutoreviewAuthFallbackTests(unittest.TestCase):
                     False, True, api_login_allowed=False,
                 ),
             )
+            system_requirements.write_text(
+                "forced_login_method = []\n",
+                encoding="utf-8",
+            )
+            self.assertIsNone(AUTOREVIEW.codex_system_auth_policy())
             system_requirements.unlink()
             mdm_config.return_value = {
                 "model_provider": "openai",
@@ -3426,16 +3449,6 @@ class AutoreviewAuthFallbackTests(unittest.TestCase):
 
     @staticmethod
     def process_is_running(pid: int) -> bool:
-        if os.name == "nt":
-            import ctypes
-
-            handle = ctypes.windll.kernel32.OpenProcess(0x00100000, False, pid)
-            if not handle:
-                return False
-            try:
-                return ctypes.windll.kernel32.WaitForSingleObject(handle, 0) == 258
-            finally:
-                ctypes.windll.kernel32.CloseHandle(handle)
         try:
             os.kill(pid, 0)
         except ProcessLookupError:
@@ -3480,6 +3493,17 @@ class AutoreviewAuthFallbackTests(unittest.TestCase):
                 auth_flags=["-c", 'forced_login_method="api"'],
             ))
             self.assertFalse(AUTOREVIEW.codex_environment_auth_present(
+                self.repo,
+                env={"CODEX_API_KEY": "synthetic-credential"},
+                auth_flags=["-c", 'forced_login_method="chatgpt"'],
+            ))
+        system_api = AUTOREVIEW.CodexSystemAuthPolicy(
+            False, False, api_login_allowed=True,
+        )
+        with mock.patch.object(
+            AUTOREVIEW, "codex_system_auth_policy", return_value=system_api,
+        ):
+            self.assertTrue(AUTOREVIEW.codex_environment_auth_present(
                 self.repo,
                 env={"CODEX_API_KEY": "synthetic-credential"},
                 auth_flags=["-c", 'forced_login_method="chatgpt"'],
@@ -3549,8 +3573,8 @@ class AutoreviewAuthFallbackTests(unittest.TestCase):
                 AUTOREVIEW.run_codex(args, self.repo, "same review input")
         self.assertEqual(len(environments), 2)
         self.assertEqual(environments[0][0], environments[1][0])
-        self.assertTrue(all(isolated and linked and same_file
-                            for _home, isolated, linked, same_file in environments))
+        self.assertTrue(all(isolated and staged and not same_file
+                            for _home, isolated, staged, same_file in environments))
 
     def test_codex_probes_use_empty_runtime_home_for_unsafe_source(self) -> None:
         unsafe_home = self.repo / "operator"
@@ -3660,7 +3684,7 @@ class AutoreviewAuthFallbackTests(unittest.TestCase):
         no_fallback: bool = False, fallback_model: str | None = None,
         failure_stdout: bool = False, environment_auth: bool = False,
         file_auth_error: bool = False, forced_login_method: str | None = None,
-        login_probe_timeout: bool = False, managed_api_allowed: bool = True,
+        login_probe_timeout: bool = False, managed_api_allowed: bool | None = None,
         environment_key: str | None = None,
         policy_unavailable: bool = False,
         managed_provider_owns_auth: bool = False,
@@ -3768,7 +3792,7 @@ class AutoreviewAuthFallbackTests(unittest.TestCase):
                 output = str(exc)
             except OSError as exc:
                 output = exc
-            expected_probe_calls = int(not explicit and not file_auth_error)
+            expected_probe_calls = int(not explicit)
             self.assertEqual(probe.call_count, expected_probe_calls)
             if probe.call_count:
                 self.assertEqual(probe.call_args.args[0], self.repo)
@@ -3780,11 +3804,23 @@ class AutoreviewAuthFallbackTests(unittest.TestCase):
 
     def test_file_auth_prerequisite_failure_preserves_selected_route(self) -> None:
         commands, notice, output = self.run_codex_attempts(
-            [], login_missing=True, file_auth_error=True,
+            [], file_auth_error=True,
         )
         self.assertIsInstance(output, OSError)
         self.assertEqual(commands, [])
         self.assertEqual(notice, "")
+
+    def test_missing_login_selects_fallback_before_file_auth_prerequisite(self) -> None:
+        commands, notice, output = self.run_codex_attempts(
+            [], login_missing=True, file_auth_error=True,
+        )
+        self.assertEqual(output, "clean")
+        self.assertEqual(len(commands), 1)
+        self.assertIn('model_provider="review_api"', commands[0])
+        self.assertEqual(
+            notice,
+            "codex auth: no subscription login; using configured provider review_api\n",
+        )
 
     def test_no_fallback_missing_login_stops_before_review(self) -> None:
         commands, notice, _output = self.run_codex_attempts(
