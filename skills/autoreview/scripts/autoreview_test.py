@@ -4136,6 +4136,7 @@ class AutoreviewAuthFallbackTests(unittest.TestCase):
         symlink_auth: bool = False, file_api_auth: bool = False,
         malformed_file_api_auth: bool = False,
         managed_credential_store: str | None = None,
+        encrypted_keyring: bool = False,
     ):
         if configured:
             self.configure_provider()
@@ -4261,7 +4262,7 @@ class AutoreviewAuthFallbackTests(unittest.TestCase):
                     AUTOREVIEW, "codex_system_auth_policy",
                     return_value=(
                         None if policy_unavailable else AUTOREVIEW.CodexSystemAuthPolicy(
-                            False,
+                            encrypted_keyring,
                             managed_provider_owns_auth,
                             managed_credential_store=managed_credential_store,
                             api_login_allowed=managed_api_allowed,
@@ -4456,13 +4457,17 @@ class AutoreviewAuthFallbackTests(unittest.TestCase):
         commands, notice, output = self.run_codex_attempts(
             ["Not logged in. Run `codex login` or set CODEX_API_KEY"],
             file_auth_error=True, file_api_auth=True,
+            credential_store="auto",
             forced_login_method="chatgpt", managed_api_allowed=True,
             managed_chatgpt_allowed=True, managed_credential_store="auto",
+            encrypted_keyring=True,
         )
         self.assertEqual(output, "clean")
         self.assertEqual(len(commands), 2)
         self.assertNotIn('model_provider="review_api"', commands[0])
         self.assertIn('model_provider="openai"', commands[0])
+        self.assertIn('cli_auth_credentials_store="keyring"', commands[0])
+        self.assertIn("features.secret_auth_storage=true", commands[0])
         self.assertIn('model_providers.review_api.name="Review API"', commands[0])
         self.assertNotIn("model_providers.review_api.base_url=", commands[0])
         self.assertNotIn("model_providers.review_api.auth.command=", commands[0])

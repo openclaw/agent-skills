@@ -7259,6 +7259,7 @@ CODEX_AUTH_RECOVERY_MARKERS = (
 )
 CODEX_AUTH_TERMINAL_MARKERS = (
     "not logged in. run `codex login` or set codex_api_key",
+    "chatgpt login is required, but an api key is currently being used",
     "refresh_token_reused", "refresh token has already been used", "token_expired",
     "missing bearer", "invalid api key",
     # Codex emits these permanent token failures without their original error code.
@@ -7488,8 +7489,12 @@ def codex_file_api_login_definitely_excluded(
     *,
     policy: CodexSystemAuthPolicy,
     auth_flags: Sequence[str],
+    allow_auto_store: bool = False,
 ) -> bool:
-    if policy.managed_credential_store not in {None, "file"}:
+    allowed_policy_stores = (
+        {None, "file", "auto"} if allow_auto_store else {None, "file"}
+    )
+    if policy.managed_credential_store not in allowed_policy_stores:
         return False
     source_home = codex_source_home(repo)
     if source_home is None:
@@ -7520,7 +7525,7 @@ def codex_file_api_login_definitely_excluded(
         or selected_store
         or configured_store
     )
-    if effective_store != "file":
+    if effective_store not in ({"file", "auto"} if allow_auto_store else {"file"}):
         return False
     auth_path = source_home / "auth.json"
     try:
@@ -7949,6 +7954,33 @@ def run_codex(args: argparse.Namespace, repo: Path, prompt: str) -> str:
                     login_auth_flags.extend([
                         "-c", file_store_flag,
                     ])
+                managed_auto_file_api_excluded = (
+                    auth_fallback is not None
+                    and system_policy is not None
+                    and system_policy.encrypted_keyring
+                    and system_policy.managed_credential_store == "auto"
+                    and file_auth_path_present
+                    and codex_file_api_login_definitely_excluded(
+                        repo,
+                        policy=system_policy,
+                        auth_flags=login_auth_flags,
+                        allow_auto_store=True,
+                    )
+                )
+                if managed_auto_file_api_excluded:
+                    # Preserve Windows auto-store keyring selection without
+                    # letting native Codex select and log out the policy-excluded
+                    # file API account before the provider retry.
+                    keyring_flags = [
+                        "-c", 'cli_auth_credentials_store="keyring"',
+                        "-c", "features.secret_auth_storage=true",
+                    ]
+                    route = CodexInferenceRoute(
+                        [*route.flags, *keyring_flags],
+                        route.catalogue,
+                        route.bearer_token,
+                    )
+                    login_auth_flags.extend(keyring_flags)
                 file_api_login_excluded = (
                     auth_fallback is not None
                     and system_policy is not None
