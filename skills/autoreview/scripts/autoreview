@@ -1591,171 +1591,45 @@ def terminate_owned_processes() -> None:
         _enforce_owned_process_group(proc, _OWNED_PROCESS_GRACE_SECONDS)
 
 
-def _windows_verified_descendants(
-    children: dict[int, list[int]], current_parents: dict[int, int],
-    created: dict[int, int], root_pid: int, root_created: int,
-) -> set[int]:
-    verified: set[int] = set()
-    verified_created = {root_pid: root_created}
-    pending = [root_pid]
-    while pending:
-        parent_pid = pending.pop()
-        for pid in children.get(parent_pid, ()):
-            child_created = created.get(pid)
-            if child_created is None or current_parents.get(pid) != parent_pid:
-                continue
-            if child_created <= verified_created[parent_pid]:
-                continue
-            verified.add(pid)
-            verified_created[pid] = child_created
-            pending.append(pid)
-    return verified
+def _resolve_windows_taskkill() -> str | None:
+    """Resolve taskkill.exe via an absolute path under %SystemRoot%\\System32.
 
-
-def _terminate_windows_process_tree(proc: subprocess.Popen) -> bool:
-    if sys.platform != "win32":
-        return False
-    import ctypes
-    from ctypes import wintypes
-
-    class ProcessEntry32W(ctypes.Structure):
-        _fields_ = [
-            ("dwSize", wintypes.DWORD),
-            ("cntUsage", wintypes.DWORD),
-            ("th32ProcessID", wintypes.DWORD),
-            ("th32DefaultHeapID", ctypes.c_size_t),
-            ("th32ModuleID", wintypes.DWORD),
-            ("cntThreads", wintypes.DWORD),
-            ("th32ParentProcessID", wintypes.DWORD),
-            ("pcPriClassBase", wintypes.LONG),
-            ("dwFlags", wintypes.DWORD),
-            ("szExeFile", wintypes.WCHAR * 260),
-        ]
-
-    class FileTime(ctypes.Structure):
-        _fields_ = [
-            ("dwLowDateTime", wintypes.DWORD),
-            ("dwHighDateTime", wintypes.DWORD),
-        ]
-
-    kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
-    kernel32.CreateToolhelp32Snapshot.argtypes = [wintypes.DWORD, wintypes.DWORD]
-    kernel32.CreateToolhelp32Snapshot.restype = wintypes.HANDLE
-    kernel32.Process32FirstW.argtypes = [wintypes.HANDLE, ctypes.POINTER(ProcessEntry32W)]
-    kernel32.Process32FirstW.restype = wintypes.BOOL
-    kernel32.Process32NextW.argtypes = [wintypes.HANDLE, ctypes.POINTER(ProcessEntry32W)]
-    kernel32.Process32NextW.restype = wintypes.BOOL
-    kernel32.OpenProcess.argtypes = [wintypes.DWORD, wintypes.BOOL, wintypes.DWORD]
-    kernel32.OpenProcess.restype = wintypes.HANDLE
-    kernel32.GetProcessTimes.argtypes = [
-        wintypes.HANDLE,
-        ctypes.POINTER(FileTime),
-        ctypes.POINTER(FileTime),
-        ctypes.POINTER(FileTime),
-        ctypes.POINTER(FileTime),
-    ]
-    kernel32.GetProcessTimes.restype = wintypes.BOOL
-    kernel32.TerminateProcess.argtypes = [wintypes.HANDLE, wintypes.UINT]
-    kernel32.TerminateProcess.restype = wintypes.BOOL
-    kernel32.CloseHandle.argtypes = [wintypes.HANDLE]
-    kernel32.CloseHandle.restype = wintypes.BOOL
-
-    def creation_time(handle: int) -> int | None:
-        created = FileTime()
-        exited = FileTime()
-        kernel = FileTime()
-        user = FileTime()
-        if not kernel32.GetProcessTimes(
-            handle,
-            ctypes.byref(created),
-            ctypes.byref(exited),
-            ctypes.byref(kernel),
-            ctypes.byref(user),
-        ):
-            return None
-        return (int(created.dwHighDateTime) << 32) | int(created.dwLowDateTime)
-
-    def snapshot_parents() -> dict[int, int] | None:
-        snapshot = kernel32.CreateToolhelp32Snapshot(0x00000002, 0)
-        if snapshot == wintypes.HANDLE(-1).value:
-            return None
-        parents: dict[int, int] = {}
-        try:
-            entry = ProcessEntry32W()
-            entry.dwSize = ctypes.sizeof(entry)
-            present = kernel32.Process32FirstW(snapshot, ctypes.byref(entry))
-            while present:
-                parents[int(entry.th32ProcessID)] = int(entry.th32ParentProcessID)
-                present = kernel32.Process32NextW(snapshot, ctypes.byref(entry))
-        finally:
-            kernel32.CloseHandle(snapshot)
-        return parents
-
-    root_handle = kernel32.OpenProcess(0x00000400, False, proc.pid)
-    if not root_handle:
-        if proc.poll() is None:
-            proc.kill()
-        return False
-    try:
-        root_created = creation_time(root_handle)
-    finally:
-        kernel32.CloseHandle(root_handle)
-    if root_created is None:
-        if proc.poll() is None:
-            proc.kill()
-        return False
-    initial_parents = snapshot_parents()
-    if initial_parents is None:
-        if proc.poll() is None:
-            proc.kill()
-        return False
-    children: dict[int, list[int]] = {}
-    for pid, parent_pid in initial_parents.items():
-        children.setdefault(parent_pid, []).append(pid)
-    pending = [proc.pid]
-    targets: list[tuple[int, int]] = []
-    created: dict[int, int] = {}
-    seen = {proc.pid}
-    try:
-        while pending:
-            parent_pid = pending.pop()
-            for pid in children.get(parent_pid, ()):
-                if pid in seen:
-                    continue
-                seen.add(pid)
-                handle = kernel32.OpenProcess(0x00000001 | 0x00000400, False, pid)
-                if not handle:
-                    continue
-                child_created = creation_time(handle)
-                if child_created is None:
-                    kernel32.CloseHandle(handle)
-                    continue
-                targets.append((pid, handle))
-                created[pid] = child_created
-                pending.append(pid)
-        current_parents = snapshot_parents()
-        verified = _windows_verified_descendants(
-            children, current_parents or {},
-            created, proc.pid, root_created,
-        )
-        for pid, handle in reversed(targets):
-            if pid in verified:
-                kernel32.TerminateProcess(handle, 1)
-        if proc.poll() is None:
-            proc.kill()
-    finally:
-        for _pid, handle in targets:
-            kernel32.CloseHandle(handle)
-    return True
+    Windows' executable search order checks the current working directory
+    before System32, and that CWD can be the untrusted reviewed checkout --
+    a repo-local taskkill.exe there would otherwise run during cleanup.
+    find_command's PATH-based resolution needs a repo handle to exclude the
+    checkout, which signal-handler cleanup paths do not have, so resolve
+    the trusted system binary directly instead.
+    """
+    system_root = os.environ.get("SystemRoot") or r"C:\Windows"
+    taskkill = Path(system_root) / "System32" / "taskkill.exe"
+    return str(taskkill) if taskkill.is_file() else None
 
 
 def _signal_owned_process_group(proc: subprocess.Popen) -> bool:
     """Phase 1: send the initial termination attempt to one owned group.
 
-    Returns True if phase 2/3 enforcement may still be needed.
+    Returns True if phase 2/3 enforcement may still be needed. The
+    taskkill attempt is made even if the leader has already exited:
+    it can still fell descendants while the PID is valid, and skipping
+    it would leave live descendants of an already-reaped leader running.
     """
     if os.name == "nt":
-        _terminate_windows_process_tree(proc)
+        taskkill = _resolve_windows_taskkill()
+        if taskkill is None:
+            return True
+        try:
+            subprocess.run(
+                [taskkill, "/PID", str(proc.pid), "/T", "/F"],
+                capture_output=True,
+                text=True,
+                timeout=_OWNED_PROCESS_GRACE_SECONDS,
+                check=False,
+            )
+        except (OSError, subprocess.TimeoutExpired):
+            pass
+        # taskkill success does not collect this Popen's exit status. Always
+        # wait on its process handle, then enforce if termination is pending.
         return True
     try:
         os.killpg(proc.pid, signal.SIGTERM)
@@ -1796,6 +1670,11 @@ def _await_owned_process_groups(procs: list[subprocess.Popen], grace_seconds: fl
 def _enforce_owned_process_group(proc: subprocess.Popen, grace_seconds: float) -> None:
     """Phase 3: force-kill survivors of the phase-1 termination attempt."""
     if os.name == "nt":
+        # No durable process-group boundary on Windows: taskkill /T can
+        # only walk the tree from a still-resolvable PID, so descendants
+        # that outlive the leader are not guaranteed to be owned (a
+        # durable Job-Object boundary is future work). The direct kill
+        # here only ever targets a still-live leader.
         if proc.poll() is None:
             proc.kill()
             try:
@@ -6105,6 +5984,7 @@ class CodexSystemAuthPolicy(NamedTuple):
     provider_may_own_auth: bool
     managed_credential_store: str | None = None
     api_login_allowed: bool | None = None
+    nonfile_credential_store: bool = False
 
 
 def codex_windows_program_data_path() -> Path:
@@ -6297,6 +6177,7 @@ def codex_system_auth_policy() -> CodexSystemAuthPolicy | None:
     provider_may_own_auth = False
     managed_credential_store: str | None = None
     api_login_allowed: bool | None = None
+    nonfile_credential_store = False
     for config, managed in configs:
         features = config.get("features")
         configured_keyring = (
@@ -6314,12 +6195,16 @@ def codex_system_auth_policy() -> CodexSystemAuthPolicy | None:
                 provider_may_own_auth or configured_provider != "openai"
             )
         configured_store = config.get("cli_auth_credentials_store")
-        if managed and configured_store is not None:
+        if configured_store is not None:
             if (
                 not isinstance(configured_store, str)
                 or configured_store not in {"auto", "file", "keyring", "ephemeral"}
             ):
                 return None
+            nonfile_credential_store = (
+                nonfile_credential_store or configured_store != "file"
+            )
+        if managed and configured_store is not None:
             managed_credential_store = configured_store
         allowed_login_methods = config.get("allowed_login_methods")
         if managed and allowed_login_methods is not None:
@@ -6341,6 +6226,7 @@ def codex_system_auth_policy() -> CodexSystemAuthPolicy | None:
         provider_may_own_auth,
         managed_credential_store,
         api_login_allowed,
+        nonfile_credential_store,
     )
 
 
@@ -7358,25 +7244,30 @@ def codex_login_probe_is_local_only(
     env: dict[str, str],
     auth_flags: Sequence[str],
 ) -> bool:
-    credential_store = policy.managed_credential_store
-    if credential_store is None:
-        for index, flag in enumerate(auth_flags[:-1]):
-            if flag != "-c":
-                continue
-            key, separator, value = auth_flags[index + 1].partition("=")
-            if separator and key.strip() == "cli_auth_credentials_store":
-                credential_store = value.strip().strip('"\'')
-        if credential_store is None:
-            source_home = codex_source_home(repo)
-            config = (
-                load_codex_auth_config(source_home / "config.toml")
-                if source_home is not None else {}
-            )
-            configured_store = config.get("cli_auth_credentials_store")
-            if configured_store is not None and not isinstance(configured_store, str):
-                return False
-            credential_store = configured_store or "file"
-    if credential_store != "file":
+    if (
+        policy.nonfile_credential_store
+        or policy.managed_credential_store not in {None, "file"}
+    ):
+        return False
+    for index, flag in enumerate(auth_flags[:-1]):
+        if flag != "-c":
+            continue
+        key, separator, value = auth_flags[index + 1].partition("=")
+        if (
+            separator
+            and key.strip() == "cli_auth_credentials_store"
+            and value.strip().strip('"\'') != "file"
+        ):
+            return False
+    source_home = codex_source_home(repo)
+    config = (
+        load_codex_auth_config(source_home / "config.toml")
+        if source_home is not None else {}
+    )
+    configured_store = config.get("cli_auth_credentials_store")
+    if configured_store is not None and (
+        not isinstance(configured_store, str) or configured_store != "file"
+    ):
         return False
     raw_home = env.get("CODEX_HOME", "").strip()
     if not raw_home:
@@ -7396,7 +7287,7 @@ def codex_login_probe_is_local_only(
         return False
     mode = auth.get("auth_mode")
     if mode is not None:
-        return mode in {"chatgpt", "chatgptAuthTokens"}
+        return isinstance(mode, str) and mode in {"chatgpt", "chatgptAuthTokens"}
     return not any(
         auth.get(key) is not None
         for key in (
@@ -7464,8 +7355,6 @@ def codex_environment_auth_present(
     if system_policy is None or system_policy.provider_may_own_auth:
         return True
     has_codex_api_key = bool(env.get("CODEX_API_KEY", "").strip())
-    if not has_codex_api_key or system_policy.api_login_allowed is False:
-        return False
     forced_login_method: str | None = None
     for index, flag in enumerate(auth_flags[:-1]):
         if flag != "-c":
@@ -7473,7 +7362,9 @@ def codex_environment_auth_present(
         key, separator, value = auth_flags[index + 1].partition("=")
         if separator and key.strip() == "forced_login_method":
             forced_login_method = value.strip().strip('"\'')
-    return forced_login_method != "chatgpt"
+    if forced_login_method is not None:
+        return forced_login_method == "api" and has_codex_api_key
+    return has_codex_api_key and system_policy.api_login_allowed is not False
 
 
 def _bound_codex_display_tail(
@@ -7738,20 +7629,9 @@ def run_codex(args: argparse.Namespace, repo: Path, prompt: str) -> str:
                 login_auth_flags = list(route[0])
                 file_auth_source = codex_file_auth_source(repo)
                 if file_auth_source is not None:
-                    try:
-                        file_auth_linked = prepare_codex_runtime_auth(
-                            repo, runtime_codex_home,
-                        )
-                    except (OSError, SystemExit):
-                        if auth_fallback is None:
-                            raise
-                        provider, route = auth_fallback
-                        command_auth = True
-                        print(
-                            "codex auth: subscription file authentication is unavailable; "
-                            f"using configured provider {provider}",
-                            file=sys.stderr, flush=True,
-                        )
+                    file_auth_linked = prepare_codex_runtime_auth(
+                        repo, runtime_codex_home,
+                    )
                 if file_auth_linked:
                     subscription_env = codex_runtime_env(
                         repo, runtime_root, codex_bin, file_auth_linked=True,
