@@ -6611,7 +6611,8 @@ def load_codex_inference_route(
         provider.get("wire_api", "responses") != "responses"
         or provider.get("requires_openai_auth", False) is not False
         or not isinstance(provider.get("supports_websockets", False), bool)
-        or not isinstance(provider.get("name", ""), str)
+        or not isinstance(provider.get("name"), str)
+        or not provider["name"].strip()
     ):
         refuse("only command-auth Responses routes are supported")
     if hostname is not None:
@@ -7878,6 +7879,10 @@ def run_codex(args: argparse.Namespace, repo: Path, prompt: str) -> str:
             runtime_codex_home = runtime_root / "codex-home"
             probe_codex_home = runtime_root / "probe-codex-home"
             command_auth = any(flag.startswith("model_provider=") for flag in route[0])
+            auth_fallback = (
+                load_codex_auth_fallback_route(repo, overrides, command_auth=command_auth)
+                if allow_fallback and not command_auth else None
+            )
             system_policy = codex_system_auth_policy()
             if (
                 not command_auth
@@ -7889,15 +7894,25 @@ def run_codex(args: argparse.Namespace, repo: Path, prompt: str) -> str:
                 # so an auth-only operator fallback selector cannot become an
                 # incomplete provider after --ignore-user-config strips its
                 # definition from the isolated reviewer.
+                native_flags = [*route.flags, "-c", 'model_provider="openai"']
+                if auth_fallback is not None:
+                    provider, fallback_route = auth_fallback
+                    name_prefix = f"model_providers.{provider}.name="
+                    name_flags = [
+                        flag for flag in fallback_route[0]
+                        if flag.startswith(name_prefix)
+                    ]
+                    if len(name_flags) == 1:
+                        # Codex 0.164 on Windows can retain the fallback's
+                        # provider table while --ignore-user-config removes its
+                        # display name. Keep that unselected table valid without
+                        # projecting its endpoint or authentication helper.
+                        native_flags.extend(["-c", name_flags[0]])
                 route = CodexInferenceRoute(
-                    [*route.flags, "-c", 'model_provider="openai"'],
+                    native_flags,
                     route.catalogue,
                     route.bearer_token,
                 )
-            auth_fallback = (
-                load_codex_auth_fallback_route(repo, overrides, command_auth=command_auth)
-                if allow_fallback and not command_auth else None
-            )
             codex_bin = resolve_command(args.codex_bin, repo)
             file_auth_source: Path | None = None
             file_auth_linked = False

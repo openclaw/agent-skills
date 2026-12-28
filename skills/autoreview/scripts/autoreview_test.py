@@ -2637,6 +2637,7 @@ class AutoreviewAuthFallbackTests(unittest.TestCase):
         (self.home / "config.toml").write_text(
             'model_provider = "review_api"\n'
             '[model_providers.review_api]\n'
+            'name = "Review API"\n'
             f'base_url = {json.dumps(base_url)}\n'
             f'{extra}'
             '[model_providers.review_api.auth]\n'
@@ -4462,6 +4463,9 @@ class AutoreviewAuthFallbackTests(unittest.TestCase):
         self.assertEqual(len(commands), 2)
         self.assertNotIn('model_provider="review_api"', commands[0])
         self.assertIn('model_provider="openai"', commands[0])
+        self.assertIn('model_providers.review_api.name="Review API"', commands[0])
+        self.assertNotIn("model_providers.review_api.base_url=", commands[0])
+        self.assertNotIn("model_providers.review_api.auth.command=", commands[0])
         self.assertIn('model_provider="review_api"', commands[1])
         self.assertEqual(
             notice,
