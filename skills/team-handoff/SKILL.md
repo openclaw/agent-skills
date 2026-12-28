@@ -23,7 +23,8 @@ The profile route uses the OpenClaw CLI and `cloudflared`. The SSH route
 uses an SSH client locally and noninteractive `sudo` on the Gateway host.
 
 The launcher checks for Node.js before calling either route. Message files
-use the local character encoding reported by `locale charmap`. Non-UTF-8
+use the local character encoding reported by `locale charmap`. An explicit
+UTF-8 locale name also works when the `locale` utility is missing. Non-UTF-8
 locales require the POSIX `iconv` utility. The C and POSIX defaults use
 UTF-8, as does fallback to the C locale when the requested locale is
 unavailable. Existing `PYTHONUTF8=1` (force UTF-8) and `PYTHONUTF8=0` (use the

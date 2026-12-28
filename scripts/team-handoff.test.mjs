@@ -298,14 +298,41 @@ for (const track of tracks) {
         assert.equal(result.status, 0, result.stderr);
         assert.equal(JSON.parse(readFileSync(config, "utf8")).secrets.providers["cloudflare-access"].command, binary);
       });
-
-      await t.test("uses UTF-8 when the requested locale is unavailable", t => {
-        const { invoke } = fixture(t, track);
-        const result = invoke([...create, "--dry-run"], {}, { LC_ALL: "no_such_LOCALE.UTF-8" });
-        assert.equal(result.status, 0, result.stderr);
-        assert.equal(JSON.parse(result.stdout).message, "first\n" + "🦊".repeat(74) + "…");
-      });
     }
+
+    await t.test("uses UTF-8 when the requested locale is unavailable", t => {
+      const { work, invoke, calls } = fixture(t, track);
+      writeFileSync(join(work, "handoff notes.md"), "café");
+      const args = [...create, "--dry-run"];
+      for (const LC_ALL of ["no_such_LOCALE", "no_such_LOCALE.UTF-8"]) {
+        const preview = invoke(args, {}, { LC_ALL });
+        assert.equal(preview.status, 0, preview.stderr);
+        assert.equal(JSON.parse(preview.stdout).message, "café…");
+        assert.equal(invoke(args, {}, { LC_ALL, PYTHONUTF8: "0" }).status, 1);
+      }
+      if (process.platform === "darwin" && track === "candidate") {
+        // A real ASCII locale can report exactly the same charmap as fallback to C.
+        assert.equal(invoke(args, {}, { LC_ALL: "en_US.US-ASCII" }).status, 1);
+      }
+      assert.deepEqual(calls(), []);
+    });
+
+    await t.test("reads ordinary UTF-8 text without a locale utility", t => {
+      const { bin, work, invoke, calls } = fixture(t, track);
+      unlinkSync(join(bin, "locale"));
+      writeFileSync(join(work, "handoff notes.md"), "café");
+      const args = [...create, "--dry-run"];
+      const env = { LANG: "en_US.UTF-8", LC_ALL: undefined };
+      const preview = invoke(args, {}, env);
+      assert.equal(preview.status, 0, preview.stderr);
+      assert.equal(JSON.parse(preview.stdout).message, "café…");
+      if (track === "candidate") {
+        const unknown = invoke(args, {}, { LANG: "en_US.ISO-8859-1", LC_ALL: undefined });
+        assert.equal(unknown.status, 1);
+        assert.match(unknown.stderr, /Cannot determine the message encoding/);
+      }
+      assert.deepEqual(calls(), []);
+    });
 
     await t.test("expands home-relative executable paths in the SSH login shell", t => {
       const { home, invoke, calls } = fixture(t, track);
