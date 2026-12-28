@@ -3014,13 +3014,17 @@ class AutoreviewAuthFallbackTests(unittest.TestCase):
         review_started_path = self.root / "open-pipe-review-started"
         emit_path = self.root / "open-pipe-emit"
         attempted_path = self.root / "open-pipe-attempted"
+        completed_path = self.root / "open-pipe-completed"
+        cancelled_path = self.root / "open-pipe-cancelled"
         child = (
             "import os,sys,time; from pathlib import Path; "
             f"emit = Path({str(emit_path)!r}); "
             "exec(\"while not emit.exists():\\n time.sleep(0.01)\"); "
             f"Path({str(attempted_path)!r}).write_text('attempted'); "
-            "exec(\"try:\\n for index in range(200): print(f'late-{index}', flush=True)\\n"
-            "except BrokenPipeError:\\n sys.stdout = open(os.devnull, 'w')\"); "
+            "exec(\"try:\\n for _index in range(256): sys.stdout.write('x' * 65536); sys.stdout.flush()\\n"
+            f" Path({str(completed_path)!r}).write_text('completed')\\n"
+            f"except OSError:\\n Path({str(cancelled_path)!r}).write_text('cancelled'); "
+            "sys.stdout = open(os.devnull, 'w')\"); "
             "time.sleep(4)"
         )
         launcher = (
@@ -3095,12 +3099,34 @@ class AutoreviewAuthFallbackTests(unittest.TestCase):
         while not attempted_path.exists() and time.monotonic() < deadline:
             time.sleep(0.01)
         self.assertTrue(attempted_path.exists())
-        time.sleep(0.1)
+        deadline = time.monotonic() + 2
+        while not (cancelled_path.exists() or completed_path.exists()) and time.monotonic() < deadline:
+            time.sleep(0.01)
+        self.assertTrue(cancelled_path.exists())
+        self.assertFalse(completed_path.exists())
         self.assertEqual(sum(instance.qsize() for instance in queues), queued)
         deadline = time.monotonic() + 6
         while self.process_is_running(child_pid) and time.monotonic() < deadline:
             time.sleep(0.05)
         self.assertFalse(self.process_is_running(child_pid))
+
+    def test_silent_collector_preserves_complete_oversized_records(self) -> None:
+        size = AUTOREVIEW.BLOCK_BYTES * 2 + 17
+        script = (
+            "import sys; data = 'x' * int(sys.argv[1]); "
+            "sys.stdout.write(data); sys.stderr.write(data)"
+        )
+        result = AUTOREVIEW.run_with_heartbeat(
+            [sys.executable, "-c", script, str(size)],
+            self.root,
+            input_text="",
+            label="oversized silent collector",
+            max_runtime_seconds=5,
+            stop_on_output=lambda _name, _line: False,
+        )
+        self.assertEqual(result.returncode, 0)
+        self.assertEqual(result.stdout, "x" * size)
+        self.assertEqual(result.stderr, "x" * size)
 
     @staticmethod
     def process_is_running(pid: int) -> bool:

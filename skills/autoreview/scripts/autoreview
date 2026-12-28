@@ -2341,16 +2341,29 @@ def collect_streamed_process(
     stderr_parts: list[str] = []
 
     def read_stream(name: str, stream: Any) -> None:
+        pending: list[str] = []
         try:
-            for line in iter(stream.readline, ""):
+            for part in iter(lambda: stream.readline(BLOCK_BYTES), ""):
                 if reader_cancelled.is_set():
                     break
+                pending.append(part)
+                if not part.endswith("\n"):
+                    continue
+                line = "".join(pending)
+                pending.clear()
                 if engine_stage is not None:
                     try:
                         engine_stage.seen(name + "_text_read")
                     except Exception:
                         pass
                 events.put((name, line))
+            if pending and not reader_cancelled.is_set():
+                if engine_stage is not None:
+                    try:
+                        engine_stage.seen(name + "_text_read")
+                    except Exception:
+                        pass
+                events.put((name, "".join(pending)))
         except Exception:
             if engine_stage is not None:
                 try:
