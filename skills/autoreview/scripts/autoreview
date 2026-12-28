@@ -6110,6 +6110,12 @@ def codex_legacy_managed_config_path() -> Path | None:
     return None if os.name == "nt" else Path("/etc/codex/managed_config.toml")
 
 
+def codex_system_requirements_path() -> Path:
+    if os.name != "nt":
+        return Path("/etc/codex/requirements.toml")
+    return codex_windows_program_data_path() / "OpenAI" / "Codex" / "requirements.toml"
+
+
 def _codex_macos_managed_preference(key_name: bytes) -> dict[str, Any] | None:
     import base64
     import ctypes
@@ -6207,10 +6213,14 @@ def codex_macos_managed_config() -> dict[str, Any] | None:
 
 
 def codex_system_auth_policy() -> CodexSystemAuthPolicy | None:
-    paths = [codex_system_config_path(), codex_legacy_managed_config_path()]
-    configs: list[tuple[dict[str, Any], bool]] = []
     legacy_path = codex_legacy_managed_config_path()
-    for path in paths:
+    paths = [
+        (codex_system_config_path(), False),
+        (codex_system_requirements_path(), True),
+        (legacy_path, True),
+    ]
+    configs: list[tuple[dict[str, Any], bool]] = []
+    for path, managed in paths:
         if path is None:
             continue
         try:
@@ -6227,7 +6237,7 @@ def codex_system_auth_policy() -> CodexSystemAuthPolicy | None:
             return None
         if not isinstance(config, dict):
             return None
-        configs.append((config, path == legacy_path))
+        configs.append((config, managed))
     try:
         macos_managed_config = codex_macos_managed_config()
     except (OSError, ValueError, UnicodeError):
@@ -7336,6 +7346,7 @@ def codex_environment_auth_present(
 class CodexStartupAuthPolicy(NamedTuple):
     api_login_allowed: bool | None
     managed_provider_owns_auth: bool
+    managed_credential_store: str | None = None
 
 
 def codex_startup_auth_policy(
@@ -7368,6 +7379,17 @@ def codex_startup_auth_policy(
         api_login_allowed = (
             "api" in allowed if isinstance(allowed, list) else None
         )
+        managed_credential_store = requirements.get("cliAuthCredentialsStore")
+        if (
+            managed_credential_store is not None
+            and (
+                not isinstance(managed_credential_store, str)
+                or managed_credential_store not in {
+                    "auto", "file", "keyring", "ephemeral",
+                }
+            )
+        ):
+            return None
         provider_id = requirements.get("modelProvider")
         if provider_id is not None and not isinstance(provider_id, str):
             return None
@@ -7397,6 +7419,7 @@ def codex_startup_auth_policy(
         return CodexStartupAuthPolicy(
             api_login_allowed,
             managed_provider_owns_auth,
+            managed_credential_store,
         )
     except (json.JSONDecodeError, KeyError, TypeError):
         return None
@@ -7650,6 +7673,7 @@ def run_codex(args: argparse.Namespace, repo: Path, prompt: str) -> str:
                 if allow_fallback and not command_auth else None
             )
             codex_bin = resolve_command(args.codex_bin, repo)
+            file_auth_source: Path | None = None
             if not command_auth:
                 source_codex_home = codex_source_home(repo)
                 runtime_codex_home.mkdir(parents=True, exist_ok=True)
@@ -7660,9 +7684,20 @@ def run_codex(args: argparse.Namespace, repo: Path, prompt: str) -> str:
                     source_codex_home or runtime_codex_home
                 )
                 login_auth_flags = list(route[0])
+                file_auth_source = codex_file_auth_source(repo)
+                if file_auth_source is not None:
+                    startup_policy = codex_startup_auth_policy(
+                        repo, codex_bin, temp_root, env=subscription_env,
+                        auth_flags=login_auth_flags,
+                    )
+                    if (
+                        startup_policy is not None
+                        and startup_policy.managed_credential_store not in {None, "file"}
+                    ):
+                        file_auth_source = None
                 file_store_flag = 'cli_auth_credentials_store="file"'
                 if (
-                    codex_file_auth_source(repo) is not None
+                    file_auth_source is not None
                     and file_store_flag not in login_auth_flags
                 ):
                     login_auth_flags.extend([
@@ -7692,6 +7727,7 @@ def run_codex(args: argparse.Namespace, repo: Path, prompt: str) -> str:
             auth_config = stage_codex_auth_helper(repo, runtime_root, auth_config)
             file_auth_linked = (
                 not command_auth
+                and file_auth_source is not None
                 and prepare_codex_runtime_auth(repo, runtime_codex_home)
             )
             attempts = list(enumerate(models))

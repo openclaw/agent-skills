@@ -2899,9 +2899,13 @@ class AutoreviewAuthFallbackTests(unittest.TestCase):
 
     def test_system_config_controls_probe_backend_and_provider_eligibility(self) -> None:
         system_config = self.root / "system-config.toml"
+        system_requirements = self.root / "requirements.toml"
         legacy_config = self.root / "managed-config.toml"
         with (
             mock.patch.object(AUTOREVIEW, "codex_system_config_path", return_value=system_config),
+            mock.patch.object(
+                AUTOREVIEW, "codex_system_requirements_path", return_value=system_requirements,
+            ),
             mock.patch.object(
                 AUTOREVIEW, "codex_legacy_managed_config_path", return_value=legacy_config,
             ),
@@ -2972,6 +2976,15 @@ class AutoreviewAuthFallbackTests(unittest.TestCase):
                 AUTOREVIEW.CodexSystemAuthPolicy(False, True),
             )
             legacy_config.unlink()
+            system_requirements.write_text(
+                'cli_auth_credentials_store = "auto"\n',
+                encoding="utf-8",
+            )
+            self.assertEqual(
+                AUTOREVIEW.codex_system_auth_policy(),
+                AUTOREVIEW.CodexSystemAuthPolicy(False, True, "auto"),
+            )
+            system_requirements.unlink()
             mdm_config.return_value = {
                 "model_provider": "openai",
                 "cli_auth_credentials_store": "auto",
@@ -3339,6 +3352,13 @@ class AutoreviewAuthFallbackTests(unittest.TestCase):
             (
                 {"configRequirements": {"requirements": {"allowedLoginMethods": ["api"]}}},
                 AUTOREVIEW.CodexStartupAuthPolicy(True, False),
+            ),
+            (
+                {"configRequirements": {"requirements": {
+                    "allowedLoginMethods": ["api"],
+                    "cliAuthCredentialsStore": "auto",
+                }}},
+                AUTOREVIEW.CodexStartupAuthPolicy(True, False, "auto"),
             ),
             (
                 {"configRequirements": {"requirements": {"allowedLoginMethods": ["chatgpt"]}}},
@@ -3986,14 +4006,36 @@ output_path.write_text("clean", encoding="utf-8")
             "--engine-timeout-seconds", "30",
         ]):
             args = AUTOREVIEW.reviewer_args(AUTOREVIEW.parse_args())[0]
-        for store in ("keyring", "auto"):
+        cases = (
+            (
+                "legacy-keyring",
+                AUTOREVIEW.CodexSystemAuthPolicy(False, False, "keyring"),
+                None,
+            ),
+            (
+                "legacy-auto",
+                AUTOREVIEW.CodexSystemAuthPolicy(False, False, "auto"),
+                None,
+            ),
+            (
+                "requirements-auto",
+                AUTOREVIEW.CodexSystemAuthPolicy(False, False),
+                AUTOREVIEW.CodexStartupAuthPolicy(True, False, "auto"),
+            ),
+        )
+        for label, system_policy, startup_policy in cases:
             with (
-                self.subTest(store=store),
+                self.subTest(label=label),
                 mock.patch.object(AUTOREVIEW, "ensure_codex_isolation_supported"),
                 mock.patch.object(
                     AUTOREVIEW,
                     "codex_system_auth_policy",
-                    return_value=AUTOREVIEW.CodexSystemAuthPolicy(False, False, store),
+                    return_value=system_policy,
+                ),
+                mock.patch.object(
+                    AUTOREVIEW,
+                    "codex_startup_auth_policy",
+                    return_value=startup_policy,
                 ),
             ):
                 output = AUTOREVIEW.run_codex(args, self.repo, "same review input")
@@ -4050,6 +4092,11 @@ output_path.write_text("clean", encoding="utf-8")
                 AUTOREVIEW,
                 "codex_system_auth_policy",
                 return_value=AUTOREVIEW.CodexSystemAuthPolicy(True, False),
+            ),
+            mock.patch.object(
+                AUTOREVIEW,
+                "codex_startup_auth_policy",
+                return_value=AUTOREVIEW.CodexStartupAuthPolicy(True, False),
             ),
         ):
             output = AUTOREVIEW.run_codex(args, self.repo, "same review input")
