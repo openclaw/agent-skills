@@ -3079,6 +3079,33 @@ class AutoreviewAuthFallbackTests(unittest.TestCase):
             command.index('forced_login_method="chatgpt"'),
         )
 
+    def test_operator_file_store_overrides_nonfile_system_default(self) -> None:
+        (self.home / "config.toml").write_text(
+            'cli_auth_credentials_store = "file"\n', encoding="utf-8",
+        )
+        (self.home / "auth.json").write_text(
+            '{"auth_mode":"apikey","OPENAI_API_KEY":"synthetic"}',
+            encoding="utf-8",
+        )
+        policy = AUTOREVIEW.CodexSystemAuthPolicy(
+            True, False, nonfile_credential_store=True,
+            api_login_allowed=True, chatgpt_login_allowed=True,
+        )
+        flags = ("-c", 'forced_login_method="chatgpt"')
+        with mock.patch.object(
+            AUTOREVIEW, "codex_system_auth_policy", return_value=policy,
+        ), mock.patch.object(
+            AUTOREVIEW, "run_auth_status_probe",
+            return_value=subprocess.CompletedProcess([], 1, "", "Not logged in\n"),
+        ) as probe:
+            self.assertTrue(AUTOREVIEW.codex_subscription_login_missing(
+                self.repo, "/codex", self.root, auth_flags=flags,
+            ))
+        probe.assert_called_once()
+        self.assertTrue(AUTOREVIEW.codex_file_api_login_definitely_excluded(
+            self.repo, policy=policy, auth_flags=flags,
+        ))
+
     def test_login_probe_skips_non_file_credential_stores(self) -> None:
         env = AUTOREVIEW.safe_engine_env(
             self.repo, [Path("/codex").parent], engine="codex",
@@ -3289,6 +3316,18 @@ class AutoreviewAuthFallbackTests(unittest.TestCase):
                     False, True, api_login_allowed=True,
                     chatgpt_login_allowed=True,
                     managed_forced_login_method="api",
+                ),
+            )
+            system_requirements.unlink()
+            legacy_config.write_text(
+                'forced_login_method = "api"\n'
+                'allowed_login_methods = ["chatgpt"]\n',
+                encoding="utf-8",
+            )
+            self.assertEqual(
+                AUTOREVIEW.codex_system_auth_policy(),
+                AUTOREVIEW.CodexSystemAuthPolicy(
+                    False, True, managed_forced_login_method="api",
                 ),
             )
             legacy_config.unlink()

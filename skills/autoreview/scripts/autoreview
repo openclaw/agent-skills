@@ -6295,7 +6295,7 @@ def codex_system_auth_policy() -> CodexSystemAuthPolicy | None:
         if managed and configured_store is not None:
             managed_credential_store = configured_store
         allowed_login_methods = config.get("allowed_login_methods")
-        if managed and allowed_login_methods is not None:
+        if requirements and allowed_login_methods is not None:
             if not isinstance(allowed_login_methods, list) or not all(
                 isinstance(method, str) for method in allowed_login_methods
             ):
@@ -7402,30 +7402,31 @@ def codex_login_probe_is_local_only(
     env: dict[str, str],
     auth_flags: Sequence[str],
 ) -> bool:
-    if (
-        policy.nonfile_credential_store
-        or policy.managed_credential_store not in {None, "file"}
-    ):
+    if policy.managed_credential_store not in {None, "file"}:
         return False
+    selected_store: str | None = None
     for index, flag in enumerate(auth_flags[:-1]):
         if flag != "-c":
             continue
         key, separator, value = auth_flags[index + 1].partition("=")
-        if (
-            separator
-            and key.strip() == "cli_auth_credentials_store"
-            and value.strip().strip('"\'') != "file"
-        ):
-            return False
+        if separator and key.strip() == "cli_auth_credentials_store":
+            selected_store = value.strip().strip('"\'')
     source_home = codex_source_home(repo)
     config = (
         load_codex_auth_config(source_home / "config.toml")
         if source_home is not None else {}
     )
     configured_store = config.get("cli_auth_credentials_store")
-    if configured_store is not None and (
-        not isinstance(configured_store, str) or configured_store != "file"
-    ):
+    if configured_store is not None and not isinstance(configured_store, str):
+        return False
+    effective_store = (
+        policy.managed_credential_store
+        or selected_store
+        or configured_store
+    )
+    if effective_store is not None and effective_store != "file":
+        return False
+    if effective_store is None and policy.nonfile_credential_store:
         return False
     raw_home = env.get("CODEX_HOME", "").strip()
     if not raw_home:
@@ -7480,10 +7481,7 @@ def codex_file_api_login_definitely_excluded(
     policy: CodexSystemAuthPolicy,
     auth_flags: Sequence[str],
 ) -> bool:
-    if (
-        policy.nonfile_credential_store
-        or policy.managed_credential_store not in {None, "file"}
-    ):
+    if policy.managed_credential_store not in {None, "file"}:
         return False
     source_home = codex_source_home(repo)
     if source_home is None:
@@ -7493,20 +7491,21 @@ def codex_file_api_login_definitely_excluded(
     except SystemExit:
         return False
     configured_store = config.get("cli_auth_credentials_store")
-    if configured_store not in {None, "file"}:
+    if configured_store is not None and not isinstance(configured_store, str):
         return False
-    file_store_selected = (
-        policy.managed_credential_store == "file" or configured_store == "file"
-    )
+    selected_store: str | None = None
     for index, flag in enumerate(auth_flags[:-1]):
         if flag != "-c":
             continue
         key, separator, value = auth_flags[index + 1].partition("=")
         if separator and key.strip() == "cli_auth_credentials_store":
-            if value.strip().strip('"\'') != "file":
-                return False
-            file_store_selected = True
-    if not file_store_selected:
+            selected_store = value.strip().strip('"\'')
+    effective_store = (
+        policy.managed_credential_store
+        or selected_store
+        or configured_store
+    )
+    if effective_store != "file":
         return False
     auth_path = source_home / "auth.json"
     try:
