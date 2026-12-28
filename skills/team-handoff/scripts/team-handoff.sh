@@ -54,40 +54,76 @@ ws_url() {
 }
 
 ensure_profile() {
-  if [ -f "$PROFILE_DIR/openclaw.json" ]; then
-    # A cached profile pins both the remote URL and the Access app; refuse to send to a stale target.
-    python3 - "$PROFILE_DIR/openclaw.json" "$URL" "$(ws_url)" <<'PY' || return 2
-import json, sys
-path, url, ws = sys.argv[1:4]
-config = json.load(open(path))
-remote = config.get("gateway", {}).get("remote", {}).get("url")
-args = config.get("secrets", {}).get("providers", {}).get("cloudflare-access", {}).get("args", [])
-app = next((a[len("-app="):] for a in args if isinstance(a, str) and a.startswith("-app=")), None)
-if remote != ws or app != url:
-    sys.exit(f"profile {path} targets {remote} / {app}, not {url}; move it aside or fix it before using this URL")
-PY
-    return 0
+  local config="$PROFILE_DIR/openclaw.json" bin=""
+  if [ ! -f "$config" ]; then
+    bin="${CLOUDFLARED:-$(command -v cloudflared || true)}"
+    [ -n "$bin" ] || { echo "cloudflared not found; install it or set OPENCLAW_HANDOFF_CLOUDFLARED" >&2; return 2; }
   fi
-  local bin
-  bin="${CLOUDFLARED:-$(command -v cloudflared || true)}"
-  [ -n "$bin" ] || { echo "cloudflared not found; install it or set OPENCLAW_HANDOFF_CLOUDFLARED" >&2; return 2; }
-  bin="$(python3 -c 'import os,sys; print(os.path.realpath(sys.argv[1]))' "$bin")"
-  mkdir -p "$PROFILE_DIR"
-  python3 - "$PROFILE_DIR/openclaw.json" "$bin" "$URL" "$(ws_url)" <<'PY'
-import json, os, sys
-path, binary, url, ws = sys.argv[1:5]
-config = {
-    "secrets": {"providers": {"cloudflare-access": {
-        "source": "exec", "command": binary, "args": ["access", "token", f"-app={url}"],
-        "jsonOnly": False, "passEnv": ["HOME"], "trustedDirs": [os.path.dirname(binary)]}}},
-    "gateway": {"mode": "remote", "remote": {"url": ws, "edgeAuth": {
-        "Cf-Access-Token": {"source": "exec", "provider": "cloudflare-access", "id": "token"}}}},
+  printf '%s\0%s' "$config" "$bin" | run_helper profile "$URL" "$(ws_url)" || return 2
 }
-with open(path, "w") as handle:
-    json.dump(config, handle, indent=2)
-os.chmod(path, 0o600)
-print(f"wrote {path}", file=sys.stderr)
-PY
+
+run_helper() {
+  if [[ "$helper_dir" = bytes:* ]]; then
+    node --preserve-symlinks --preserve-symlinks-main /proc/self/fd/8/team-handoff.mjs "$@" 8<"${helper_dir#bytes:}"
+  else
+    node "${helper_dir}team-handoff.mjs" "$@"
+  fi
+}
+
+remote_word() {
+  local quote="'" escaped="'\\''"
+  printf "'%s'" "${1//$quote/$escaped}"
+}
+
+remote_cli_word() {
+  local home
+  case "$1" in
+    "~/"*) printf '"$HOME"/'; remote_word "${1#\~/}" ;;
+    '$HOME/'*) printf '"$HOME"/'; remote_word "${1#\$HOME/}" ;;
+    '${HOME}/'*) printf '"$HOME"/'; remote_word "${1#*\}/}" ;;
+    '~'*/*)
+      home="${1%%/*}"
+      if [[ "$home" =~ ^~[a-zA-Z0-9_.-]+$ ]]; then
+        printf '%s/' "$home"
+        remote_word "${1#*/}"
+      else
+        remote_word "$1"
+      fi ;;
+    *) remote_word "$1" ;;
+  esac
+}
+
+message_charset() {
+  local setting="${LC_ALL:-${LC_CTYPE:-${LANG:-C}}}" info charset candidate
+  case "${PYTHONUTF8:-}:$setting" in 1:*|:C|:POSIX) printf 'UTF-8'; return ;; esac
+  local -a locale_command=(locale)
+  if ! command -v locale >/dev/null 2>&1; then locale_command=(command -p locale); fi
+  if info="$("${locale_command[@]}" charmap 2>&1)"; then
+    charset="${info##*$'\n'}"
+    case "$charset" in
+      ASCII|US-ASCII|ANSI_X3.4-1968)
+        # glibc warns on fallback. macOS silently reports the effective LC_CTYPE.
+        if [[ "$info" != "$charset" || "$("${locale_command[@]}" 2>/dev/null)" == *'LC_CTYPE="C"'* ]]; then setting=C; fi
+        charset=US-ASCII ;;
+    esac
+  elif [[ "$setting" = C || "$setting" = POSIX ]]; then
+    charset=US-ASCII
+  else
+    case ".${setting%%@*}" in *.[Uu][Tt][Ff]-8|*.[Uu][Tt][Ff]8) printf 'UTF-8'; return ;; esac
+    echo "Cannot determine the message encoding. Install locale, or save the file as UTF-8 and set PYTHONUTF8=1." >&2
+    return 1
+  fi
+  case "${PYTHONUTF8:-}:$setting" in :C|:POSIX) printf 'UTF-8'; return ;; esac
+  # Darwin libc preserves POSIX, which Python 3.14 does not coerce to UTF-8.
+  if [[ -z "${LC_ALL:-}" && "${PYTHONCOERCECLOCALE:-}" != 0 &&
+      ( "$setting" = C || ( "$setting" = POSIX && "$OSTYPE" != darwin* ) ) ]]; then
+    local probe=$'\xc3\xa9'
+    for candidate in C.UTF-8 C.utf8 UTF-8; do
+      # Bash counts the two bytes as one character only after a successful UTF-8 selection.
+      if (LC_ALL=C; LC_ALL="$candidate"; [ "${#probe}" -eq 1 ]) 2>/dev/null; then printf 'UTF-8'; return; fi
+    done
+  fi
+  printf '%s' "$charset"
 }
 
 gateway_call() {
@@ -106,20 +142,10 @@ gateway_call() {
     ssh)
       [ -n "$SSH_HOST" ] || { echo "OPENCLAW_HANDOFF_SSH_HOST is not set; the SSH fallback is opt-in" >&2; return 2; }
       # The payload travels on stdin and stays in the remote shell's memory; no shared temp file.
-      printf '%s' "$params" | ssh -o BatchMode=yes "$SSH_HOST" "params=\$(cat); sudo -n -u $REMOTE_USER -H $REMOTE_CLI gateway call $method --json --timeout 120000 --params \"\$params\" 2>&1"
+      printf '%s' "$params" | ssh -o BatchMode=yes -- "$SSH_HOST" "params=\$(cat); sudo -n -u $(remote_word "$REMOTE_USER") -H $(remote_cli_word "$REMOTE_CLI") gateway call $method --json --timeout 120000 --params \"\$params\" 2>&1"
       ;;
     *) echo "unknown --via $via" >&2; return 2 ;;
   esac
-}
-
-pretty_url() {
-  python3 - "$1" "$2" "$3" "$URL" <<'PY'
-import re, sys
-agent, label, key, base = sys.argv[1:5]
-uuid = key.rsplit(":", 1)[-1].replace("-", "")
-slug = re.sub(r"-+", "-", re.sub(r"[^a-z0-9]+", "-", label.lower())).strip("-")
-print(f"{base.rstrip('/')}/chat/{agent}/{slug}-{uuid}")
-PY
 }
 
 cmd="${1:-}"; shift || true
@@ -151,61 +177,53 @@ while [ $# -gt 0 ]; do
 done
 
 case "$cmd" in
+  probe|create|status|archive)
+    if ! command -v node >/dev/null || ! node -e 'process.exit(Number(process.versions.node.split(".")[0]) >= 22 ? 0 : 1)'; then
+      echo "Team Handoff requires Node.js 22 or newer. Install Node.js on the local Bash PATH and retry." >&2
+      exit 2
+    fi
+    helper_dir="$(printf '%s' "${BASH_SOURCE[0]}" | node -e '
+      const fs = require("node:fs");
+      const script = fs.realpathSync.native(fs.readFileSync(0), { encoding: "buffer" });
+      const dir = script.subarray(0, script.lastIndexOf(0x2f) + 1);
+      if (!require("node:buffer").isUtf8(dir)) process.stdout.write("bytes:");
+      process.stdout.write(dir);
+    ')"
+    if [[ "$helper_dir" = bytes:* && ! -d /proc/self/fd ]]; then
+      echo "This installation path contains non-UTF-8 bytes. Move Team Handoff to a UTF-8 path." >&2
+      exit 2
+    fi
+    ;;
+esac
+
+case "$cmd" in
   probe)
     out="$(gateway_call "$via" health '{}')" || { printf '%s\n' "$out" >&2; exit 1; }
-    printf '%s' "$out" | python3 -c 'import sys,json; d=json.load(sys.stdin); ok = d.get("ok", True) and not d.get("error"); print("ok" if ok else json.dumps(d.get("error"))); sys.exit(0 if ok else 1)'
+    printf '%s' "$out" | run_helper probe
     ;;
   create)
     [ -n "$label" ] && [ -n "$message_file" ] || { usage; exit 2; }
     [ -n "$project" ] || { echo "no project id: pass --project or set OPENCLAW_HANDOFF_PROJECT" >&2; exit 2; }
     [ -f "$message_file" ] || { echo "no such message file: $message_file" >&2; exit 2; }
-    params="$(python3 - "$agent" "$project" "$label" "$name" "$base" "$message_file" <<'PY'
-import json, sys
-agent, project, label, name, base, path = sys.argv[1:7]
-p = {"agentId": agent, "label": label, "message": open(path).read(), "projectId": project,
-     "worktree": True, "worktreeBaseRef": base}
-if name:
-    p["worktreeName"] = name
-print(json.dumps(p))
-PY
-)"
-    if [ "$dry" = 1 ]; then printf '%s\n' "$params" | python3 -c 'import sys,json; d=json.load(sys.stdin); d["message"]=d["message"][:80]+"…"; print(json.dumps(d,indent=2))'; exit 0; fi
+    charset="$(message_charset)"
+    params="$(printf '%s\0' "$agent" "$project" "$label" "$name" "$base" |
+      run_helper create-params "$dry" "$charset" "$message_file" 3< "$message_file")"
+    if [ "$dry" = 1 ]; then printf '%s\n' "$params"; exit 0; fi
     [ "$via" = ssh ] || require_url
     out="$(gateway_call "$via" sessions.create "$params")" || { printf '%s\n' "$out" >&2; exit 1; }
-    key="$(printf '%s' "$out" | python3 -c 'import sys,json; d=json.load(sys.stdin); print(d.get("key","") if d.get("ok") else "")' 2>/dev/null || true)"
-    if [ -z "$key" ]; then printf '%s\n' "$out" >&2; exit 1; fi
-    if [ -n "$URL" ]; then printf 'url: %s\n' "$(pretty_url "$agent" "$label" "$key")"; fi
-    printf 'key: %s\n' "$key"
-    # sessions.create can succeed while the initial turn is rejected (runStarted:false + runError).
-    printf '%s' "$out" | python3 -c '
-import sys, json
-d = json.load(sys.stdin)
-identity = sys.argv[1]
-if d.get("runStarted") is False or d.get("runError"):
-    print("runStarted: false | runError:", json.dumps(d.get("runError")), "| the session exists but the handoff turn did not start", file=sys.stderr)
-    sys.exit(1)
-print("runId:", d.get("runId"), "| status:", d.get("status"), "| identity:", identity)' "$([ "$via" = ssh ] && echo 'Gateway operator (ssh fallback)' || echo 'operator via Access')"
+    printf '%s' "$out" | run_helper created "$URL" "$via" "$charset" 3< <(printf '%s\0' "$agent" "$label")
     ;;
   status)
     key="${positional[0]:-}"; [ -n "$key" ] || { usage; exit 2; }
-    out="$(gateway_call "$via" chat.history "$(printf '{"sessionKey":"%s","limit":3}' "$key")")" || { printf '%s\n' "$out" >&2; exit 1; }
-    printf '%s' "$out" | python3 -c '
-import sys, json
-d = json.load(sys.stdin)
-if not d.get("ok", True) or d.get("error"):
-    print(json.dumps(d.get("error"))); sys.exit(1)
-si = d.get("sessionInfo", {})
-print("status:", si.get("status"), "| worktree:", json.dumps(si.get("worktree")), "| messages:", len(d.get("messages", [])))
-for m in d.get("messages", [])[-2:]:
-    c = m.get("content")
-    if isinstance(c, list):
-        c = " ".join(x.get("text", "") for x in c if isinstance(x, dict))
-    print("-", m.get("role"), ":", str(c)[:200].replace("\n", " "))'
+    params="$(run_helper status-params "$key")"
+    out="$(gateway_call "$via" chat.history "$params")" || { printf '%s\n' "$out" >&2; exit 1; }
+    printf '%s' "$out" | run_helper status
     ;;
   archive)
     key="${positional[0]:-}"; sid="${positional[1]:-}"; [ -n "$key" ] && [ -n "$sid" ] || { usage; exit 2; }
-    out="$(gateway_call "$via" sessions.patch "$(printf '{"key":"%s","expectedSessionId":"%s","archived":true}' "$key" "$sid")")" || { printf '%s\n' "$out" >&2; exit 1; }
-    printf '%s' "$out" | python3 -c 'import sys,json; d=json.load(sys.stdin); print("archived" if d.get("ok") else json.dumps(d.get("error")))'
+    params="$(run_helper archive-params "$key" "$sid")"
+    out="$(gateway_call "$via" sessions.patch "$params")" || { printf '%s\n' "$out" >&2; exit 1; }
+    printf '%s' "$out" | run_helper archive
     ;;
   *) usage; exit 2 ;;
 esac

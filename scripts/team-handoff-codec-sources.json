@@ -1,0 +1,150 @@
+{
+  "gb-18030-2000.xml": {
+    "url": "https://raw.githubusercontent.com/unicode-org/icu-data/6eac2f4d349d9f4a0825103bb41845d8e5ab7add/charset/data/xml/gb-18030-2000.xml",
+    "sha256": "a0eccd5460cff9d5ea32194369971286c11af80fb1b09c4d9d77ff046e22b5cc"
+  },
+  "gb2312.ucm": {
+    "url": "https://raw.githubusercontent.com/unicode-org/icu-data/6eac2f4d349d9f4a0825103bb41845d8e5ab7add/charset/data/ucm/glibc-EUC_CN-2.3.3.ucm",
+    "sha256": "5661fac7fb639db344bc7b697e818841adc32c8524b546bdec643e4b115a0271"
+  },
+  "CP936.TXT": {
+    "url": "https://www.unicode.org/Public/MAPPINGS/VENDORS/MICSFT/WINDOWS/CP936.TXT",
+    "sha256": "b86f601c575e9ab457380b6f7abef03c75499cc6075bdc8b4b27f3f2de74bf6a"
+  },
+  "CP949.TXT": {
+    "url": "https://www.unicode.org/Public/MAPPINGS/VENDORS/MICSFT/WINDOWS/CP949.TXT",
+    "sha256": "f57e6fef9d1ed44f445e319a8e1b879ce6b6064520ab571c341e47b892e32abc"
+  },
+  "JIS0208.TXT": {
+    "url": "https://www.unicode.org/Public/MAPPINGS/OBSOLETE/EASTASIA/JIS/JIS0208.TXT",
+    "sha256": "1c571870457f19c97720631fa83ee491549a96ba1436da1296786a67d8632e87"
+  },
+  "JIS0212.TXT": {
+    "url": "https://www.unicode.org/Public/MAPPINGS/OBSOLETE/EASTASIA/JIS/JIS0212.TXT",
+    "sha256": "477820bb3055bbcc90880d788cd95607d221dc94457bae249231adecf13c12e6"
+  },
+  "cpython-kr.c": {
+    "url": "https://raw.githubusercontent.com/python/cpython/8e6e75d9102e39bed2a2b279203a396741180f12/Modules/cjkcodecs/_codecs_kr.c",
+    "sha256": "c6b24c685f64f6b7d67a0c50068cc7ba7a3ebf2ddfa2ebbb3f0a7faed90c217a"
+  },
+  "cpython-jp.c": {
+    "url": "https://raw.githubusercontent.com/python/cpython/8e6e75d9102e39bed2a2b279203a396741180f12/Modules/cjkcodecs/_codecs_jp.c",
+    "sha256": "b2f18a31b427c3b2c454c2e903101ec08644541fb2bb33daaea130b26a72a20e"
+  },
+  "cpython-aliases.py": {
+    "url": "https://raw.githubusercontent.com/python/cpython/8e6e75d9102e39bed2a2b279203a396741180f12/Lib/encodings/aliases.py",
+    "sha256": "1ee993f8eb4986999b6501381e53947be9a04443626cb48b4190bcff2e87d3b4"
+  },
+  "cpython-codecs.rst": {
+    "url": "https://raw.githubusercontent.com/python/cpython/8e6e75d9102e39bed2a2b279203a396741180f12/Doc/library/codecs.rst",
+    "sha256": "a93ab5fd0291451dacdbc3f71a22fbbeba2807550e46b2e2f40734af6b5ae726"
+  },
+  "tis_620.py": {
+    "url": "https://raw.githubusercontent.com/python/cpython/8e6e75d9102e39bed2a2b279203a396741180f12/Lib/encodings/tis_620.py",
+    "sha256": "647c4719e2c1a7375105e15a89b377c66f6b699977dcabbb71d923a4607b7902"
+  },
+  "py-encodings/cp1251.py": {
+    "url": "https://raw.githubusercontent.com/python/cpython/8e6e75d9102e39bed2a2b279203a396741180f12/Lib/encodings/cp1251.py",
+    "sha256": "d57f8cfa34494c5acb6692ddb31f616ae2dd89a075d2af6d36b0b7ec2ffe7af1"
+  },
+  "py-encodings/cp1255.py": {
+    "url": "https://raw.githubusercontent.com/python/cpython/8e6e75d9102e39bed2a2b279203a396741180f12/Lib/encodings/cp1255.py",
+    "sha256": "54a1b5087578fa78e5bdd0afa6a9e80e8c5467c1e4226cf6e586cfe7a674a653"
+  },
+  "py-encodings/cp866.py": {
+    "url": "https://raw.githubusercontent.com/python/cpython/8e6e75d9102e39bed2a2b279203a396741180f12/Lib/encodings/cp866.py",
+    "sha256": "9efcc8e85bbd1687272a0991f6d0429a4c06679db2d114b2ac95db27a70f9d13"
+  },
+  "py-encodings/iso8859_10.py": {
+    "url": "https://raw.githubusercontent.com/python/cpython/8e6e75d9102e39bed2a2b279203a396741180f12/Lib/encodings/iso8859_10.py",
+    "sha256": "54c886b41819ebb7f4fb34b8dbae1c45f4fc0864f019ecd772676ccfac5fae7b"
+  },
+  "py-encodings/iso8859_13.py": {
+    "url": "https://raw.githubusercontent.com/python/cpython/8e6e75d9102e39bed2a2b279203a396741180f12/Lib/encodings/iso8859_13.py",
+    "sha256": "7312237e8e5d201d920b4130f057cfdf1b0be9baafaa246826e6d93204fcc206"
+  },
+  "py-encodings/iso8859_14.py": {
+    "url": "https://raw.githubusercontent.com/python/cpython/8e6e75d9102e39bed2a2b279203a396741180f12/Lib/encodings/iso8859_14.py",
+    "sha256": "82778b995a0ee87c5f1180fcc52900359eee15bd9a6e3a0e25f0d963e0b2a343"
+  },
+  "py-encodings/iso8859_15.py": {
+    "url": "https://raw.githubusercontent.com/python/cpython/8e6e75d9102e39bed2a2b279203a396741180f12/Lib/encodings/iso8859_15.py",
+    "sha256": "01976a81811873dc9a0c79db9fc00d1c30103487f3c6bc3a6d81b4043cd48e02"
+  },
+  "py-encodings/iso8859_2.py": {
+    "url": "https://raw.githubusercontent.com/python/cpython/8e6e75d9102e39bed2a2b279203a396741180f12/Lib/encodings/iso8859_2.py",
+    "sha256": "2b57cab6111cae9021505e3ae1b2adbbfc344ec48165fda322f6b069fbb18adc"
+  },
+  "py-encodings/iso8859_3.py": {
+    "url": "https://raw.githubusercontent.com/python/cpython/8e6e75d9102e39bed2a2b279203a396741180f12/Lib/encodings/iso8859_3.py",
+    "sha256": "4ffdf89004bf0c5230caa7079f7ca3142fc112f8b923ddb2c7358369d2d3c242"
+  },
+  "py-encodings/iso8859_4.py": {
+    "url": "https://raw.githubusercontent.com/python/cpython/8e6e75d9102e39bed2a2b279203a396741180f12/Lib/encodings/iso8859_4.py",
+    "sha256": "87bd130daa0eaef3e4cb465e10cffb2bcd194ff74097e0c186b4b8eb7be41ac5"
+  },
+  "py-encodings/iso8859_5.py": {
+    "url": "https://raw.githubusercontent.com/python/cpython/8e6e75d9102e39bed2a2b279203a396741180f12/Lib/encodings/iso8859_5.py",
+    "sha256": "9961d96cc7b9fdf011ebcaaeaeca7b50b8670fadbd7b75fde66192f8c1f68f30"
+  },
+  "py-encodings/iso8859_6.py": {
+    "url": "https://raw.githubusercontent.com/python/cpython/8e6e75d9102e39bed2a2b279203a396741180f12/Lib/encodings/iso8859_6.py",
+    "sha256": "4840e68014346517680f593ca22f67133c39ba7e46f34b9be62c980a728448c6"
+  },
+  "py-encodings/iso8859_7.py": {
+    "url": "https://raw.githubusercontent.com/python/cpython/8e6e75d9102e39bed2a2b279203a396741180f12/Lib/encodings/iso8859_7.py",
+    "sha256": "b352eca3b819488f64fb3338fd93f39c1e30f32bb13f2f9c577925e58f2960e4"
+  },
+  "py-encodings/iso8859_8.py": {
+    "url": "https://raw.githubusercontent.com/python/cpython/8e6e75d9102e39bed2a2b279203a396741180f12/Lib/encodings/iso8859_8.py",
+    "sha256": "4cf9e8a8bbe04accb1c1a80853efb19ae0772d18f81e270adefc1b2386cb368e"
+  },
+  "py-encodings/iso8859_9.py": {
+    "url": "https://raw.githubusercontent.com/python/cpython/8e6e75d9102e39bed2a2b279203a396741180f12/Lib/encodings/iso8859_9.py",
+    "sha256": "84d9b15263e81685f7513c5ab45caf80b2f73c301c68e659f7162c1b1882d359"
+  },
+  "py-encodings/koi8_r.py": {
+    "url": "https://raw.githubusercontent.com/python/cpython/8e6e75d9102e39bed2a2b279203a396741180f12/Lib/encodings/koi8_r.py",
+    "sha256": "4d4e353aee8039bb71e2145a6e68fe1e6833a1b4250b70ee0ac5ec70bbb8c51d"
+  },
+  "py-encodings/koi8_t.py": {
+    "url": "https://raw.githubusercontent.com/python/cpython/8e6e75d9102e39bed2a2b279203a396741180f12/Lib/encodings/koi8_t.py",
+    "sha256": "9c9043814abdbe7dc39ff98f3857d5d110a84c978ad2304158d810a4e9eacef1"
+  },
+  "py-encodings/koi8_u.py": {
+    "url": "https://raw.githubusercontent.com/python/cpython/8e6e75d9102e39bed2a2b279203a396741180f12/Lib/encodings/koi8_u.py",
+    "sha256": "d449f9858e357fa8c2edbd4b9fe739337e9f201cac3ded20f99bfcecd4970ff7"
+  },
+  "py-encodings/kz1048.py": {
+    "url": "https://raw.githubusercontent.com/python/cpython/8e6e75d9102e39bed2a2b279203a396741180f12/Lib/encodings/kz1048.py",
+    "sha256": "76beb30e98a911f72f97609a2373782573c17c88a5fb3537db338aa382979ffc"
+  },
+  "py-encodings/ptcp154.py": {
+    "url": "https://raw.githubusercontent.com/python/cpython/8e6e75d9102e39bed2a2b279203a396741180f12/Lib/encodings/ptcp154.py",
+    "sha256": "0eabcb2c287d335e86b71b0abe5718bd6ddc9aaee234f0f0f2363845d2926d8d"
+  },
+  "text-encodings/charmap.py": {
+    "url": "https://raw.githubusercontent.com/python/cpython/8e6e75d9102e39bed2a2b279203a396741180f12/Lib/encodings/charmap.py",
+    "sha256": "1b8b5fdb36ce3becc62a6115ed904a17083949ec8aaef5a80f7078cec232f43b"
+  },
+  "text-encodings/hp_roman8.py": {
+    "url": "https://raw.githubusercontent.com/python/cpython/8e6e75d9102e39bed2a2b279203a396741180f12/Lib/encodings/hp_roman8.py",
+    "sha256": "c43cce763d12e8f71a63dbc16641bd87147eaf5f9d9054ea856864b216b2735b"
+  },
+  "text-encodings/mac_arabic.py": {
+    "url": "https://raw.githubusercontent.com/python/cpython/8e6e75d9102e39bed2a2b279203a396741180f12/Lib/encodings/mac_arabic.py",
+    "sha256": "5eafd9a3136abfbd8ed52df9c90203c7a283e7429ed60502a87a02511e0fb777"
+  },
+  "text-encodings/mac_croatian.py": {
+    "url": "https://raw.githubusercontent.com/python/cpython/8e6e75d9102e39bed2a2b279203a396741180f12/Lib/encodings/mac_croatian.py",
+    "sha256": "a880cd05c82a8d11a29c65ee86a396def3344465dd71441b0bb4a73826024953"
+  },
+  "text-encodings/mac_farsi.py": {
+    "url": "https://raw.githubusercontent.com/python/cpython/8e6e75d9102e39bed2a2b279203a396741180f12/Lib/encodings/mac_farsi.py",
+    "sha256": "f5763c38fb4ab0423fafe2fdca34d6f9932ac7f1a74c0cd8109d60234c7dc624"
+  },
+  "text-encodings/mac_romanian.py": {
+    "url": "https://raw.githubusercontent.com/python/cpython/8e6e75d9102e39bed2a2b279203a396741180f12/Lib/encodings/mac_romanian.py",
+    "sha256": "49630cf035c19e896a123ed6e5fee18b5e485123daf2f15da38bf727ff387bee"
+  }
+}

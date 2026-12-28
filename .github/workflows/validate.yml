@@ -113,6 +113,16 @@ jobs:
       - name: Install development typechecker
         if: ${{ matrix.group == 'all' || matrix.group == 'core' }}
         run: npm ci --ignore-scripts
+      - name: Prepare legacy locales for Team Handoff
+        if: runner.os == 'Linux'
+        run: |
+          for name in en_US.ISO-8859-1 zh_TW.BIG5 zh_HK.BIG5-HKSCS zh_CN.GB18030 \
+            ko_KR.EUC-KR ja_JP.EUC-JP zh_CN.GBK zh_CN.GB2312 th_TH.TIS-620 \
+            en_US.CP1252 hy_AM.ARMSCII-8; do
+            charmap=${name#*.}
+            sudo -n localedef -i "${name%.*}" -f "$charmap" "$name"
+            test "$(LC_ALL="$name" locale charmap)" = "$charmap"
+          done
       - name: Check skills
         run: python scripts/check-skills --group ${{ matrix.group }}
 

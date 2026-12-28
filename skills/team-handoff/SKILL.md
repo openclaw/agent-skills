@@ -15,6 +15,48 @@ SSH, no polling.
 
 Resolve `HANDOFF_SKILL_DIR` to the directory containing this `SKILL.md`.
 Invoke that installation without changing the consumer's working directory.
+On Linux, a relocated installation under non-UTF-8 directory names uses
+`/proc/self/fd` to load its scripts and data. Use a UTF-8 installation
+path if procfs is unavailable.
+
+## Requirements
+
+Run the installed helper with Bash and Node.js 22 or newer on the same
+POSIX system. On Windows, use a Linux installation inside WSL with its own
+Bash, Node.js, OpenClaw CLI and profile. Native Windows shells are unsupported.
+The profile route uses the OpenClaw CLI and `cloudflared`. The SSH route
+uses an SSH client locally and noninteractive `sudo` on the Gateway host.
+
+The launcher checks for Node.js before calling either route. Message files
+use the encoding reported by `locale charmap`. If the command is missing
+from PATH, Bash also checks the POSIX system utility path. An explicit
+UTF-8 locale name also works when the `locale` utility is missing. ASCII
+handoffs in an explicit C or POSIX locale also work without locale tools.
+The installed file reader uses the released Python 3.14 character mappings for
+the stock macOS, Ubuntu and Debian locales. This includes Big5, Big5-HKSCS,
+GB18030, Shift-JIS, EUC-JP and EUC-KR. Command arguments keep their native
+encoding. In the stock Linux locales supported for message files, ASCII
+arguments work without `iconv`.
+Non-ASCII arguments in legacy Linux locales require the POSIX `iconv` utility. A
+custom locale with another recognized Python text codec also uses `iconv`
+for its files. Its mapping depends on that system converter. A charset the
+released file reader cannot recognize stops the handoff before a Gateway call.
+
+The C and POSIX defaults use UTF-8, as does fallback to the C locale when
+the requested locale is unavailable. Existing `PYTHONUTF8=1` (force UTF-8) and `PYTHONUTF8=0` (use the
+locale) settings still apply. With only `LANG=C`, the launcher uses an
+available UTF-8 locale unless `PYTHONCOERCECLOCALE=0` disables coercion.
+Before upgrading an installation that reads legacy files, make sure the
+system has `locale`, or save the files as UTF-8 and use `PYTHONUTF8=1`.
+Keep the released Python helper for those files until either is possible.
+When the system utility is absent, the launcher also cannot verify that
+a named UTF-8 locale is installed. Use a valid locale name.
+Commands never invoke a Python interpreter.
+
+In a legacy locale, the default follows Python 3.14, which the catalog
+uses for validation. On macOS, a selected POSIX locale stays ASCII when
+UTF-8 mode is disabled, as in Python 3.14. Operators who used Python 3.15's default
+UTF-8 decoding in such a locale can retain it with `PYTHONUTF8=1`.
 
 ## Setup (once per machine)
 
@@ -108,6 +150,10 @@ service user (`OPENCLAW_HANDOFF_SSH_HOST`, `OPENCLAW_HANDOFF_REMOTE_CLI`,
 `OPENCLAW_HANDOFF_REMOTE_USER`). The session is then owned by the operator
 identity, not the human. Use only when the human asks for it; never change
 Gateway config or restart anything from this path.
+
+A remote CLI path beginning with `~/`, `$HOME/`, or `${HOME}/` resolves in the SSH login user's
+home before `sudo` switches to the service user. A `~user/` prefix uses
+that account's home on the Gateway host.
 
 ## Don'ts
 
