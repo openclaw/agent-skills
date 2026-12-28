@@ -91,7 +91,7 @@ message_charset() {
   local setting="${LC_ALL:-${LC_CTYPE:-${LANG:-C}}}" info charset candidate
   case "${PYTHONUTF8:-}:$setting" in 1:*|:C|:POSIX) printf 'UTF-8'; return ;; esac
   if ! info="$(locale charmap 2>&1)"; then
-    case "${LC_ALL:-}" in C|POSIX) printf 'US-ASCII'; return ;; esac
+    case "$setting" in C|POSIX) printf 'US-ASCII'; return ;; esac
     case ".${setting%%@*}" in *.[Uu][Tt][Ff]-8|*.[Uu][Tt][Ff]8) printf 'UTF-8'; return ;; esac
     echo "Cannot determine the message encoding. Install locale or use PYTHONUTF8=1." >&2
     return 1

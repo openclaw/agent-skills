@@ -75,7 +75,7 @@ function prefix(text, length) {
   return prefix;
 }
 
-function decode(bytes, charset, source) {
+function decode(bytes, charset, source, recovery) {
   if (charset === "US-ASCII" && isAscii(bytes)) return bytes.toString("ascii");
   try {
     const decoded = /^utf-?8$/i.test(charset) ? bytes : execFileSync("iconv", ["-f", charset, "-t", "UTF-8"], {
@@ -83,17 +83,27 @@ function decode(bytes, charset, source) {
     });
     return new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(decoded);
   } catch {
-    throw new Error("Cannot read " + source + " in " + charset + ". Check the local locale and iconv tools or save the file as UTF-8 and run with PYTHONUTF8=1.");
+    throw new Error("Cannot read " + source + " in " + charset + ". " + recovery);
   }
 }
 
-function fields(fd, charset) {
-  return decode(readFileSync(fd), process.platform === "darwin" ? "UTF-8" : charset, "handoff arguments").split("\0");
+function fields(fd, charset, flags) {
+  const input = readFileSync(fd);
+  const encoding = process.platform === "darwin" ? "UTF-8" : charset;
+  let start = 0;
+  return flags.map(flag => {
+    const end = input.indexOf(0, start);
+    if (end < 0) throw new Error("Missing handoff field for " + flag);
+    const bytes = input.subarray(start, end);
+    start = end + 1;
+    return decode(bytes, encoding, flag, "Re-enter that argument as text valid in " + encoding + ".");
+  });
 }
 
 function createParams([dry, charset, path]) {
-  const [agentId, projectId, label, name, base] = fields(0, charset);
-  const message = decode(readFileSync(3), charset, path).replace(/\r\n?/g, "\n");
+  const [agentId, projectId, label, name, base] = fields(0, charset, ["--agent", "--project", "--label", "--name", "--base"]);
+  const message = decode(readFileSync(3), charset, path,
+    "Check the local locale and iconv tools or save the file as UTF-8 and run with PYTHONUTF8=1.").replace(/\r\n?/g, "\n");
   const params = { agentId, label, message, projectId, worktree: true, worktreeBaseRef: base };
   if (name) params.worktreeName = name;
   if (dry === "1") params.message = prefix(message, 80) + "…";
@@ -117,7 +127,7 @@ function created(raw, [url, via, charset]) {
     return 1;
   }
   if (url) {
-    const [agent, label] = fields(3, charset);
+    const [agent, label] = fields(3, charset, ["--agent", "--label"]);
     const suffix = result.key.split(":").at(-1).replaceAll("-", "");
     const slug = label.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "");
     console.log("url: " + url.replace(/\/+$/, "") + "/chat/" + agent + "/" + slug + "-" + suffix);

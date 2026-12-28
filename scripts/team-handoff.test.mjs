@@ -128,6 +128,7 @@ function latin1Locale(root) {
 
 const create = ["create", "--label", "Tést / Fix!", "--message-file", "handoff notes.md"];
 const accepted = { ok: true, key, runId: "run-1", status: "running" };
+const utf8Locale = process.platform === "darwin" ? "en_US.UTF-8" : "C.UTF-8";
 
 for (const track of tracks) {
   test(track + " installed launcher", { skip: process.platform === "win32" }, async t => {
@@ -289,6 +290,22 @@ for (const track of tracks) {
         assert.deepEqual(calls(), []);
       });
 
+      await t.test("identifies an invalid label separately from the valid message file", t => {
+        const { invoke, launcher, calls } = fixture(t, track);
+        const preview = invoke([], {}, { LC_ALL: "C.UTF-8", PYTHONUTF8: "1" }, ["-c",
+          "label=$(printf 'caf\\351'); exec /bin/bash \"$1\" create --label \"$label\" --message-file 'handoff notes.md' --dry-run",
+          "invalid-label", launcher]);
+        if (track === "released") {
+          assert.equal(preview.status, 0, preview.stderr);
+          assert.equal(JSON.parse(preview.stdout).label, "caf\udce9");
+        } else {
+          assert.equal(preview.status, 1);
+          assert.match(preview.stderr, /--label.*UTF-8/);
+          assert.doesNotMatch(preview.stderr, /save the file/);
+        }
+        assert.deepEqual(calls(), []);
+      });
+
       await t.test("resolves a raw-byte cloudflared symlink before writing its executable path", t => {
         const { bin, binary, config, launcher, invoke } = fixture(t, track);
         symlinkSync(binary, Buffer.concat([Buffer.from(join(bin, "flare")), Buffer.from([0xe9])]));
@@ -327,12 +344,28 @@ for (const track of tracks) {
       const preview = invoke(args, {}, env);
       assert.equal(preview.status, 0, preview.stderr);
       assert.equal(JSON.parse(preview.stdout).message, "café…");
+      const modes = [
+        { LC_ALL: "", LC_CTYPE: utf8Locale, LANG: "C", PYTHONUTF8: "0" },
+        { LC_ALL: "C", PYTHONUTF8: "1" },
+      ];
+      for (const mode of modes) {
+        const env = { ...mode, PYTHONCOERCECLOCALE: "0" };
+        const before = calls().length;
+        const preview = invoke(args, {}, env);
+        assert.equal(preview.status, 0, preview.stderr);
+        assert.equal(JSON.parse(preview.stdout).message, "café…");
+        assert.equal(calls().length, before);
+        const created = invoke(create, accepted, env);
+        assert.equal(created.status, 0, created.stderr);
+        assert.equal(calls().length, before + 1);
+        assert.equal(JSON.parse(calls().at(-1).args.at(-1)).message, "café");
+      }
       if (track === "candidate") {
         const unknown = invoke(args, {}, { LANG: "en_US.ISO-8859-1", LC_ALL: undefined });
         assert.equal(unknown.status, 1);
         assert.match(unknown.stderr, /Cannot determine the message encoding/);
       }
-      assert.deepEqual(calls(), []);
+      assert.equal(calls().length, modes.length);
     });
 
     await t.test("creates an ASCII handoff in the C locale without encoding tools", t => {
@@ -341,9 +374,16 @@ for (const track of tracks) {
       unlinkSync(join(bin, "locale"));
       unlinkSync(join(bin, "iconv"));
       const args = ["create", "--label", "text", "--message-file", "handoff notes.md"];
-      for (const [LC_ALL, restoreLocale] of [["C", false], ["POSIX", false], ["C", true]]) {
-        if (restoreLocale) symlinkSync(locale, join(bin, "locale"));
-        const env = { LC_ALL, PYTHONUTF8: "0" };
+      const settings = [
+        { LC_ALL: "C", LC_CTYPE: utf8Locale, LANG: utf8Locale },
+        { LC_ALL: "POSIX" },
+        { LC_ALL: "", LC_CTYPE: "C", LANG: utf8Locale },
+        { LC_ALL: undefined, LC_CTYPE: "", LANG: "POSIX" },
+        { LC_ALL: undefined, LC_CTYPE: undefined, LANG: "C" },
+      ];
+      for (const [index, selectors] of [...settings, settings[0]].entries()) {
+        if (index === settings.length) symlinkSync(locale, join(bin, "locale"));
+        const env = { ...selectors, PYTHONUTF8: "0", PYTHONCOERCECLOCALE: "0" };
         const before = calls().length;
         writeFileSync(join(work, "handoff notes.md"), "ascii");
         const created = invoke(args, accepted, env);
