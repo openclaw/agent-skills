@@ -6085,6 +6085,16 @@ def codex_auth_config_flags(
         value = config.get("cli_auth_credentials_store")
         if isinstance(value, str) and value in {"file", "keyring", "auto", "ephemeral"}:
             flags.extend(["-c", f"cli_auth_credentials_store={toml_string(value)}"])
+    features = config.get("features")
+    secret_storage = (
+        features.get("secret_auth_storage")
+        if isinstance(features, dict) else None
+    )
+    if not force_file and isinstance(secret_storage, bool):
+        flags.extend([
+            "-c",
+            f"features.secret_auth_storage={'true' if secret_storage else 'false'}",
+        ])
     for key, allowed in allowed_values.items():
         value = config.get(key)
         if isinstance(value, str) and value in allowed:

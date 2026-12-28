@@ -3499,6 +3499,7 @@ class AutoreviewAuthFallbackTests(unittest.TestCase):
         environment_key: str | None = None,
         policy_unavailable: bool = False,
         managed_provider_owns_auth: bool = False,
+        secret_auth_storage: bool | None = None,
     ):
         if configured:
             self.configure_provider()
@@ -3506,7 +3507,12 @@ class AutoreviewAuthFallbackTests(unittest.TestCase):
             config_path.write_text(
                 f'cli_auth_credentials_store = "{credential_store}"\n'
                 + (f'forced_login_method = "{forced_login_method}"\n' if forced_login_method else "")
-                + config_path.read_text(),
+                + config_path.read_text()
+                + (
+                    "[features]\n"
+                    f"secret_auth_storage = {str(secret_auth_storage).lower()}\n"
+                    if secret_auth_storage is not None else ""
+                ),
             )
         elif forced_login_method:
             (self.home / "config.toml").write_text(
@@ -3756,6 +3762,18 @@ class AutoreviewAuthFallbackTests(unittest.TestCase):
         self.assertEqual(output, "clean")
         self.assertEqual(len(commands), 1)
         self.assertNotIn('model_provider="review_api"', commands[0])
+        self.assertEqual(notice, "")
+
+    def test_subscription_reviewer_uses_login_probe_keyring_backend(self) -> None:
+        def inspect(command, _env, _attempt):
+            self.assertIn("features.secret_auth_storage=true", command)
+
+        commands, notice, output = self.run_codex_attempts(
+            [], credential_store="keyring", secret_auth_storage=True,
+            inspect_attempt=inspect,
+        )
+        self.assertEqual(output, "clean")
+        self.assertEqual(len(commands), 1)
         self.assertEqual(notice, "")
 
     def test_login_probe_timeout_keeps_subscription_first(self) -> None:
