@@ -7540,9 +7540,13 @@ def run_codex(args: argparse.Namespace, repo: Path, prompt: str) -> str:
                     source_codex_home or runtime_codex_home
                 )
                 login_auth_flags = list(route[0])
-                if codex_file_auth_source(repo) is not None:
+                file_store_flag = 'cli_auth_credentials_store="file"'
+                if (
+                    codex_file_auth_source(repo) is not None
+                    and file_store_flag not in login_auth_flags
+                ):
                     login_auth_flags.extend([
-                        "-c", 'cli_auth_credentials_store="file"',
+                        "-c", file_store_flag,
                     ])
                 if codex_subscription_login_missing(
                     repo, codex_bin, temp_root, env=subscription_env,
