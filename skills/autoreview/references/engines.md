@@ -79,6 +79,9 @@ An operator login-method setting is projected only when it agrees with managed
 policy; disagreements defer to native Codex. The file probe uses a private copy.
 On Windows Python older than 3.11.10, where mode `0700` does not install a private
 directory ACL, AutoReview skips the copy and starts the selected native route.
+AutoReview likewise skips the copy on Python 3.12 before 3.12.4. Existing
+credential paths that cannot be safely staged, including symlinks, also remain
+on the selected native route.
 File authentication requires permission to create a symlink in the private
 runtime home (on Windows, enable Developer Mode or grant symlink permission).
 The link lets Codex atomically save sign-ins and refreshed credentials to the

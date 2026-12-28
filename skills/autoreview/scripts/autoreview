@@ -6731,6 +6731,17 @@ def codex_file_auth_source(repo: Path) -> Path | None:
     return source_auth
 
 
+def codex_file_auth_path_present(repo: Path) -> bool:
+    source_home = codex_source_home(repo)
+    if source_home is None:
+        return False
+    try:
+        (source_home / "auth.json").lstat()
+    except OSError:
+        return False
+    return True
+
+
 def prepare_codex_runtime_auth(
     repo: Path,
     runtime_codex_home: Path,
@@ -6753,7 +6764,10 @@ def prepare_codex_runtime_auth(
 
 
 def prepare_codex_probe_auth(source_auth: Path, runtime_codex_home: Path) -> bool:
-    if os.name == "nt" and sys.version_info < (3, 11, 10):
+    if os.name == "nt" and (
+        sys.version_info < (3, 11, 10)
+        or (3, 12) <= sys.version_info < (3, 12, 4)
+    ):
         return False
     runtime_codex_home.mkdir(mode=0o700, parents=True)
     data = read_file_bytes(source_auth, 1_000_000)
@@ -7743,6 +7757,7 @@ def run_codex(args: argparse.Namespace, repo: Path, prompt: str) -> str:
                 )
                 login_auth_flags = list(route[0])
                 file_auth_source = codex_file_auth_source(repo)
+                file_auth_path_present = codex_file_auth_path_present(repo)
                 if file_auth_source is not None:
                     try:
                         probe_auth_staged = prepare_codex_probe_auth(
@@ -7764,7 +7779,10 @@ def run_codex(args: argparse.Namespace, repo: Path, prompt: str) -> str:
                         "-c", file_store_flag,
                     ])
                 if (
-                    (file_auth_source is None or probe_auth_staged)
+                    (
+                        (file_auth_source is None and not file_auth_path_present)
+                        or probe_auth_staged
+                    )
                     and codex_subscription_login_missing(
                         repo, codex_bin, temp_root, env=subscription_env,
                         auth_flags=login_auth_flags,

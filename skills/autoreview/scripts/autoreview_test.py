@@ -2646,12 +2646,26 @@ class AutoreviewAuthFallbackTests(unittest.TestCase):
     def test_probe_auth_skips_windows_without_private_directory_mode(self) -> None:
         source = self.home / "auth.json"
         source.write_bytes(b'{"auth_mode":"chatgpt"}')
-        destination = self.root / "probe-codex-home"
-        with mock.patch.object(AUTOREVIEW.os, "name", "nt"), mock.patch.object(
-            AUTOREVIEW.sys, "version_info", (3, 11, 9),
-        ):
-            self.assertFalse(AUTOREVIEW.prepare_codex_probe_auth(source, destination))
-        self.assertFalse(destination.exists())
+        for version in ((3, 11, 9), (3, 12, 0), (3, 12, 3)):
+            with self.subTest(version=version):
+                destination = self.root / ("probe-codex-home-" + "-".join(map(str, version)))
+                with mock.patch.object(AUTOREVIEW.os, "name", "nt"), mock.patch.object(
+                    AUTOREVIEW.sys, "version_info", version,
+                ):
+                    self.assertFalse(AUTOREVIEW.prepare_codex_probe_auth(source, destination))
+                self.assertFalse(destination.exists())
+
+    def test_probe_auth_stages_windows_with_private_directory_mode(self) -> None:
+        source = self.home / "auth.json"
+        source.write_bytes(b'{"auth_mode":"chatgpt"}')
+        for version in ((3, 11, 10), (3, 12, 4), (3, 13, 0)):
+            with self.subTest(version=version):
+                destination = self.root / ("probe-codex-home-" + "-".join(map(str, version)))
+                with mock.patch.object(AUTOREVIEW.os, "name", "nt"), mock.patch.object(
+                    AUTOREVIEW.sys, "version_info", version,
+                ):
+                    self.assertTrue(AUTOREVIEW.prepare_codex_probe_auth(source, destination))
+                self.assertEqual((destination / "auth.json").read_bytes(), source.read_bytes())
 
     @unittest.skipIf(os.name == "nt", "POSIX mode assertion")
     def test_probe_auth_stages_into_private_directory(self) -> None:
@@ -3899,6 +3913,7 @@ class AutoreviewAuthFallbackTests(unittest.TestCase):
         policy_unavailable: bool = False,
         managed_provider_owns_auth: bool = False,
         probe_auth_error: bool = False, probe_auth_unavailable: bool = False,
+        symlink_auth: bool = False,
     ):
         if configured:
             self.configure_provider()
@@ -3959,7 +3974,11 @@ class AutoreviewAuthFallbackTests(unittest.TestCase):
             credentials["CODEX_API_KEY"] = "synthetic-credential"
         if environment_key is not None:
             credentials[environment_key] = "synthetic-credential"
-        if file_auth_error or probe_auth_error or probe_auth_unavailable:
+        if symlink_auth:
+            target = self.root / "operator-auth-target.json"
+            target.write_text('{"auth_mode":"chatgpt"}', encoding="utf-8")
+            (self.home / "auth.json").symlink_to(target)
+        elif file_auth_error or probe_auth_error or probe_auth_unavailable:
             (self.home / "auth.json").write_text(
                 '{"auth_mode":"chatgpt"}', encoding="utf-8",
             )
@@ -4023,8 +4042,13 @@ class AutoreviewAuthFallbackTests(unittest.TestCase):
                 output = str(exc)
             except OSError as exc:
                 output = exc
+            unstageable_auth_path = (
+                AUTOREVIEW.codex_file_auth_path_present(self.repo)
+                and AUTOREVIEW.codex_file_auth_source(self.repo) is None
+            )
             expected_probe_calls = int(
                 not explicit and not probe_auth_error and not probe_auth_unavailable
+                and not unstageable_auth_path
             )
             self.assertEqual(probe.call_count, expected_probe_calls)
             if probe.call_count:
@@ -4059,6 +4083,14 @@ class AutoreviewAuthFallbackTests(unittest.TestCase):
     def test_unavailable_private_probe_preserves_native_route(self) -> None:
         commands, notice, output = self.run_codex_attempts(
             [], probe_auth_unavailable=True,
+        )
+        self.assertEqual(output, "clean")
+        self.assertEqual(len(commands), 1)
+        self.assertEqual(notice, "")
+
+    def test_symlinked_file_auth_preserves_native_route(self) -> None:
+        commands, notice, output = self.run_codex_attempts(
+            [], symlink_auth=True,
         )
         self.assertEqual(output, "clean")
         self.assertEqual(len(commands), 1)
