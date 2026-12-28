@@ -1,0 +1,144 @@
+import {
+  chmodSync, linkSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync,
+} from "node:fs";
+import { dirname, join } from "node:path";
+
+function json(value, indent = 0) {
+  let text = JSON.stringify(value ?? null, null, indent);
+  if (!indent) {
+    text = text.replace(/"(?:\\.|[^"\\])*"|[,:]/g, token => token.length === 1 ? token + " " : token);
+  }
+  return text.replace(/[\u007f-\uffff]/g, char => "\\u" + char.charCodeAt(0).toString(16).padStart(4, "0"));
+}
+
+function profile([path, url, ws, executable]) {
+  if (executable) {
+    const binary = realpathSync(executable);
+    const config = {
+      secrets: { providers: { "cloudflare-access": {
+        source: "exec", command: binary, args: ["access", "token", "-app=" + url],
+        jsonOnly: false, passEnv: ["HOME"], trustedDirs: [dirname(binary)],
+      } } },
+      gateway: { mode: "remote", remote: { url: ws, edgeAuth: {
+        "Cf-Access-Token": { source: "exec", provider: "cloudflare-access", id: "token" },
+      } } },
+    };
+    const directory = dirname(path);
+    mkdirSync(directory, { recursive: true });
+    const temp = mkdtempSync(join(directory, ".team-handoff-"));
+    try {
+      const file = join(temp, "openclaw.json");
+      writeFileSync(file, json(config, 2), { mode: 0o600 });
+      chmodSync(file, 0o600);
+      try {
+        linkSync(file, path);
+        console.error("wrote " + path);
+        return;
+      } catch (error) {
+        if (error.code !== "EEXIST") throw error;
+      }
+    } finally {
+      rmSync(temp, { recursive: true, force: true });
+    }
+  }
+
+  const config = JSON.parse(readFileSync(path, "utf8"));
+  const remote = config.gateway?.remote?.url;
+  const args = config.secrets?.providers?.["cloudflare-access"]?.args ?? [];
+  const app = args.find(arg => typeof arg === "string" && arg.startsWith("-app="))?.slice(5);
+  if (remote !== ws || app !== url) {
+    throw new Error("profile " + path + " targets " + (remote ?? "None") + " / " + (app ?? "None")
+      + ", not " + url + "; move it aside or fix it before using this URL");
+  }
+}
+
+function prefix(text, length) {
+  let prefix = "";
+  let count = 0;
+  for (const character of text) {
+    if (count++ === length) break;
+    prefix += character;
+  }
+  return prefix;
+}
+
+function createParams([agentId, projectId, label, name, base, path, dry]) {
+  const message = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true })
+    .decode(readFileSync(path)).replace(/\r\n?/g, "\n");
+  const params = { agentId, label, message, projectId, worktree: true, worktreeBaseRef: base };
+  if (name) params.worktreeName = name;
+  if (dry === "1") params.message = prefix(message, 80) + "…";
+  console.log(json(params, dry === "1" ? 2 : 0));
+}
+
+function present(value) {
+  return Boolean(value) && (typeof value !== "object" || Object.keys(value).length > 0);
+}
+
+function created(raw, [agent, label, url, via]) {
+  let result;
+  try {
+    result = JSON.parse(raw);
+  } catch {
+    console.error(raw);
+    return 1;
+  }
+  if (!result?.ok || !result.key) {
+    console.error(raw);
+    return 1;
+  }
+  if (url) {
+    const suffix = result.key.split(":").at(-1).replaceAll("-", "");
+    const slug = label.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "");
+    console.log("url: " + url.replace(/\/+$/, "") + "/chat/" + agent + "/" + slug + "-" + suffix);
+  }
+  console.log("key:", result.key);
+  if (result.runStarted === false || present(result.runError)) {
+    console.error("runStarted: false | runError:", json(result.runError), "| the session exists but the handoff turn did not start");
+    return 1;
+  }
+  const identity = via === "ssh" ? "Gateway operator (ssh fallback)" : "operator via Access";
+  console.log("runId:", result.runId ?? "None", "| status:", result.status ?? "None", "| identity:", identity);
+}
+
+function render(method, result) {
+  if (method === "archive") {
+    console.log(result.ok ? "archived" : json(result.error));
+    return;
+  }
+  if (!present(Object.hasOwn(result, "ok") ? result.ok : true) || present(result.error)) {
+    console.log(json(result.error));
+    return 1;
+  }
+  if (method === "probe") {
+    console.log("ok");
+    return;
+  }
+  const { sessionInfo = {}, messages = [] } = result;
+  console.log("status:", sessionInfo.status ?? "None", "| worktree:", json(sessionInfo.worktree), "| messages:", messages.length);
+  for (const { role, content } of messages.slice(-2)) {
+    const text = Array.isArray(content)
+      ? content.filter(block => block && typeof block === "object" && !Array.isArray(block)).map(block => block.text ?? "").join(" ")
+      : String(content ?? "None");
+    console.log("-", role ?? "None", ":", prefix(text, 200).replaceAll("\n", " "));
+  }
+}
+
+function main([action, ...args]) {
+  switch (action) {
+    case "profile": return profile(args);
+    case "create-params": return createParams(args);
+    case "status-params": return console.log(JSON.stringify({ sessionKey: args[0], limit: 3 }));
+    case "archive-params": return console.log(JSON.stringify({ key: args[0], expectedSessionId: args[1], archived: true }));
+    case "created": return created(readFileSync(0, "utf8"), args);
+    case "probe": case "status": case "archive": return render(action, JSON.parse(readFileSync(0, "utf8")));
+    default: throw new Error("Unknown team-handoff operation " + action);
+  }
+}
+
+try {
+  process.exitCode = main(process.argv.slice(2)) ?? 0;
+} catch (error) {
+  console.error(error.message);
+  process.exitCode = 1;
+}

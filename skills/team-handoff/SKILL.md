@@ -16,6 +16,12 @@ SSH, no polling.
 Resolve `HANDOFF_SKILL_DIR` to the directory containing this `SKILL.md`.
 Invoke that installation without changing the consumer's working directory.
 
+Run the installed helper with Bash and Node.js 22 or newer on the same
+POSIX system. On Windows, use a Linux installation inside WSL with its own
+Bash, Node.js, OpenClaw CLI and profile. Native Windows shells are unsupported.
+The profile route uses the OpenClaw CLI and `cloudflared`. The SSH route
+uses an SSH client locally and noninteractive `sudo` on the Gateway host.
+
 ## Setup (once per machine)
 
 Omit optional flags to use configured defaults. Explicit options require

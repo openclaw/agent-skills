@@ -1,0 +1,225 @@
+import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
+import {
+  copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync,
+  statSync, symlinkSync, writeFileSync,
+} from "node:fs";
+import { tmpdir } from "node:os";
+import { basename, dirname, join } from "node:path";
+import test from "node:test";
+import { fileURLToPath } from "node:url";
+
+const installer = fileURLToPath(new URL("./install-skills.cjs", import.meta.url));
+const reference = process.env.TEAM_HANDOFF_TEST_REFERENCE;
+const tracks = reference ? ["candidate", "released"] : ["candidate"];
+const target = "https://handoff.example.invalid";
+const key = "agent:main:ff00-4100";
+const message = "first\r\n" + "🦊".repeat(76) + "\rsecond\n";
+const expectedMessage = message.replace(/\r\n?/g, "\n");
+
+function run(program, args, options) {
+  const result = spawnSync(program, args, { encoding: "utf8", timeout: 15000, ...options });
+  if (result.error) throw result.error;
+  assert.equal(result.signal, null);
+  return { status: result.status, stdout: result.stdout, stderr: result.stderr };
+}
+
+function fixture(t, track, mode = "copy") {
+  const root = mkdtempSync(join(tmpdir(), "team-handoff-test-"));
+  t.after(() => rmSync(root, { force: true, recursive: true }));
+  const bin = join(root, "bin");
+  const work = join(root, "caller");
+  const home = join(root, "home");
+  for (const dir of [bin, work, home]) mkdirSync(dir);
+  symlinkSync(process.execPath, join(bin, "node"));
+  for (const file of ["/bin/bash", "/bin/cat", "/bin/mkdir", "/usr/bin/env", "/usr/bin/dirname", "/usr/bin/sed"]) {
+    const tool = basename(file);
+    const fallback = join("/bin", tool);
+    symlinkSync(existsSync(file) ? file : fallback, join(bin, tool));
+  }
+  let install = installer;
+  if (track === "released") {
+    const source = join(root, "released");
+    const skill = join(source, "skills", "team-handoff");
+    mkdirSync(join(source, "scripts"), { recursive: true });
+    mkdirSync(join(skill, "scripts"), { recursive: true });
+    install = join(source, "scripts", "install-skills.cjs");
+    copyFileSync(installer, install);
+    copyFileSync(join(dirname(installer), "../skills/team-handoff/SKILL.md"), join(skill, "SKILL.md"));
+    copyFileSync(reference, join(skill, "scripts", "team-handoff.sh"));
+    const python = run("python3", ["-c", "import sys; print(sys.executable)"], { cwd: work });
+    assert.equal(python.status, 0, python.stderr);
+    symlinkSync(python.stdout.trim(), join(bin, "python3"));
+  }
+  const installed = join(root, "installed");
+  const setup = run(process.execPath, [install, "--target", installed, "--mode", mode, "team-handoff"],
+    { cwd: work, env: { PATH: bin, HOME: home } });
+  assert.equal(setup.status, 0, setup.stderr);
+  const launcher = join(installed, "team-handoff", "scripts", "team-handoff.sh");
+  const cli = join(bin, "openclaw fixture");
+  const record = join(root, "call.jsonl");
+  writeFileSync(cli, [
+    "#!/usr/bin/env node",
+    "const fs = require('node:fs');",
+    "const viaSsh = process.argv[1].endsWith('/ssh');",
+    "const { OPENCLAW_STATE_DIR, OPENCLAW_CONFIG_PATH, OPENCLAW_GATEWAY_URL, OPENCLAW_GATEWAY_TOKEN, OPENCLAW_GATEWAY_PASSWORD } = process.env;",
+    "const entry = { args: process.argv.slice(2), input: viaSsh ? fs.readFileSync(0, 'utf8') : null,",
+    "  state: OPENCLAW_STATE_DIR, config: OPENCLAW_CONFIG_PATH,",
+    "  overrides: [OPENCLAW_GATEWAY_URL, OPENCLAW_GATEWAY_TOKEN, OPENCLAW_GATEWAY_PASSWORD].filter(Boolean) };",
+    "fs.appendFileSync(process.env.FIXTURE_RECORD, JSON.stringify(entry) + '\\n');",
+    "console.log(process.env.FIXTURE_RESPONSE);",
+    "process.exitCode = Number(process.env.FIXTURE_EXIT);",
+  ].join("\n"), { mode: 0o700 });
+  symlinkSync(cli, join(bin, "ssh"));
+  const binary = join(bin, "cloudflared fixture");
+  writeFileSync(binary, "#!/bin/sh\nexit 99\n", { mode: 0o700 });
+  symlinkSync(binary, join(bin, "cloudflared"));
+  const profile = join(home, "team profile");
+  const config = join(profile, "openclaw.json");
+  const envFile = join(root, "operator.env");
+  writeFileSync(envFile, [
+    "OPENCLAW_HANDOFF_URL=" + target + "   # configured origin",
+    "OPENCLAW_HANDOFF_PROJECT=from-file",
+    "OPENCLAW_HANDOFF_PROFILE_DIR=~/team profile",
+    "OPENCLAW_HANDOFF_CLI=" + cli,
+  ].join("\n"));
+  writeFileSync(join(work, "handoff notes.md"), message);
+  function invoke(args, response = {}, extra = {}) {
+    return run("/bin/bash", [launcher, ...args], {
+      cwd: work, env: {
+        HOME: home, PATH: bin, LC_ALL: "C", OPENCLAW_HANDOFF_ENV: envFile,
+        OPENCLAW_HANDOFF_PROJECT: "from-env", OPENCLAW_HANDOFF_SSH_HOST: "fixture.invalid",
+        OPENCLAW_GATEWAY_URL: "unused", OPENCLAW_GATEWAY_TOKEN: "unused", OPENCLAW_GATEWAY_PASSWORD: "unused",
+        FIXTURE_RECORD: record, FIXTURE_RESPONSE: typeof response === "string" ? response : JSON.stringify(response),
+        FIXTURE_EXIT: "0", ...extra,
+      },
+    });
+  }
+  function calls() {
+    return existsSync(record) ? readFileSync(record, "utf8").trimEnd().split("\n").map(line => JSON.parse(line)) : [];
+  }
+  return { root, home, bin, binary: realpathSync(binary), profile, config, invoke, calls };
+}
+
+const create = ["create", "--label", "Tést / Fix!", "--message-file", "handoff notes.md"];
+const accepted = { ok: true, key, runId: "run-1", status: "running" };
+
+for (const track of tracks) {
+  test(track + " installed launcher", { skip: process.platform === "win32" }, async t => {
+    for (const mode of ["copy", "symlink"]) {
+      await t.test(mode + " supports help and dry-run outside the installed directory", t => {
+        const { bin, profile, invoke, calls } = fixture(t, track, mode);
+        for (const argv of [["--help"], ["probe", "--help"], ["status", "--help"]]) {
+          const help = invoke(argv);
+          assert.equal(help.status, 0, help.stderr);
+          assert.match(help.stdout, /^Usage:/);
+          assert.equal(help.stderr, "");
+        }
+        assert.equal(invoke(["create", "--base", " \t"]).status, 2);
+        const { status, stdout, stderr } = invoke([...create, "--name", "tree", "--dry-run"]);
+        assert.equal(status, 0, stderr);
+        assert.equal(stderr, "");
+        assert.match(stdout, /\\ud83e\\udd8a/);
+        assert.deepEqual(JSON.parse(stdout), {
+          agentId: "main", label: "Tést / Fix!", message: "first\n" + "🦊".repeat(74) + "…",
+          projectId: "from-env", worktree: true, worktreeBaseRef: "origin/main", worktreeName: "tree",
+        });
+        assert.equal(existsSync(profile), false);
+        assert.equal(existsSync(join(bin, "python3")), track === "released");
+        assert.deepEqual(calls(), []);
+      });
+    }
+
+    await t.test("pinned Access profile, successful request and first-turn refusal", t => {
+      const { binary, profile, config, invoke, calls } = fixture(t, track);
+      const healthy = invoke(["probe"]);
+      assert.deepEqual(healthy, { status: 0, stdout: "ok\n", stderr: "wrote " + config + "\n" });
+      assert.equal(statSync(config).mode & 0o777, 0o600);
+      const saved = JSON.parse(readFileSync(config, "utf8"));
+      assert.deepEqual(saved.secrets.providers["cloudflare-access"], {
+        source: "exec", command: binary, args: ["access", "token", "-app=" + target], jsonOnly: false,
+        passEnv: ["HOME"], trustedDirs: [dirname(binary)],
+      });
+      assert.deepEqual(saved.gateway, { mode: "remote", remote: {
+        url: target.replace("https:", "wss:"),
+        edgeAuth: { "Cf-Access-Token": { source: "exec", provider: "cloudflare-access", id: "token" } },
+      } });
+      assert.deepEqual(calls()[0], { args: ["gateway", "call", "health", "--json", "--timeout", "120000", "--params", "{}"],
+        input: null, state: profile, config, overrides: [] });
+      const prefix = "url: " + target + "/chat/main/t-st-fix-ff004100\nkey: " + key + "\n";
+      assert.deepEqual(invoke(create, accepted), {
+        status: 0, stdout: prefix + "runId: run-1 | status: running | identity: operator via Access\n", stderr: "",
+      });
+      const req = calls().at(-1).args;
+      assert.equal(req[2], "sessions.create");
+      assert.deepEqual(JSON.parse(req.at(-1)), { agentId: "main", label: "Tést / Fix!", message: expectedMessage,
+        projectId: "from-env", worktree: true, worktreeBaseRef: "origin/main" });
+      assert.deepEqual(invoke(create, { ...accepted, runStarted: false, runError: { code: "paused" } }), {
+        status: 1, stdout: prefix,
+        stderr: 'runStarted: false | runError: {"code": "paused"} | the session exists but the handoff turn did not start\n',
+      });
+      const wrong = invoke(["probe"], {}, { OPENCLAW_HANDOFF_URL: "https://other.example.invalid" });
+      assert.equal(wrong.status, 1);
+      assert.match(wrong.stderr, /move it aside/);
+      assert.equal(calls().length, 3);
+      saved.secrets.providers["cloudflare-access"].args = ["access", "token", "-app=https://other.example.invalid"];
+      writeFileSync(config, JSON.stringify(saved));
+      assert.match(invoke(["probe"]).stderr, /move it aside/);
+      assert.equal(calls().length, 3);
+    });
+
+    await t.test("explicit SSH uses stdin and one call per command", t => {
+      const { profile, invoke, calls } = fixture(t, track);
+      const ssh = ["--via", "ssh"];
+      const created = invoke([...create, ...ssh], accepted);
+      assert.equal(created.status, 0, created.stderr);
+      assert.match(created.stdout, /identity: Gateway operator \(ssh fallback\)/);
+      const first = calls()[0];
+      assert.ok(first.args.includes("fixture.invalid"));
+      assert.match(first.args.at(-1), /gateway call sessions\.create/);
+      assert.ok(!first.args.join("\n").includes("first"));
+      assert.equal(JSON.parse(first.input).message, expectedMessage);
+      const result = invoke(["status", key, ...ssh], { sessionInfo: { status: "running", worktree: null }, messages: [
+        { role: "user", content: "oldest" }, { role: "user", content: [{ text: "a" }, { text: "b\nc" }] },
+        { role: "assistant", content: "🦊".repeat(201) },
+      ] });
+      assert.deepEqual(result, { status: 0, stderr: "",
+        stdout: "status: running | worktree: null | messages: 3\n- user : a b c\n- assistant : " + "🦊".repeat(200) + "\n" });
+      assert.deepEqual(JSON.parse(calls()[1].input), { sessionKey: key, limit: 3 });
+      const archive = ["archive", key, "session-1", ...ssh];
+      assert.deepEqual(invoke(archive, { ok: true }), { status: 0, stdout: "archived\n", stderr: "" });
+      assert.deepEqual(JSON.parse(calls()[2].input), { key, expectedSessionId: "session-1", archived: true });
+      assert.deepEqual(invoke(archive, { ok: false, error: { code: "stale" } }),
+        { status: 0, stdout: '{"code": "stale"}\n', stderr: "" });
+      assert.equal(calls().length, 4);
+      assert.equal(existsSync(profile), false);
+    });
+
+    await t.test("rejects transport errors, missing keys and malformed create replies", t => {
+      const { invoke, calls } = fixture(t, track);
+      const ssh = ["--via", "ssh"];
+      assert.deepEqual(invoke(["probe", ...ssh], { error: "offline" }),
+        { status: 1, stdout: '"offline"\n', stderr: "" });
+      assert.deepEqual(invoke(["status", key, ...ssh], { ok: false, error: "offline" }),
+        { status: 1, stdout: '"offline"\n', stderr: "" });
+      assert.deepEqual(invoke([...create, ...ssh], "bad data"), { status: 1, stdout: "", stderr: "bad data\n" });
+      assert.deepEqual(invoke([...create, ...ssh], { ok: true }), { status: 1, stdout: "", stderr: '{"ok":true}\n' });
+      assert.deepEqual(invoke(["probe", ...ssh], "failure", { FIXTURE_EXIT: "3" }),
+        { status: 1, stdout: "", stderr: "failure\n" });
+      assert.equal(calls().length, 5);
+    });
+
+    if (track === "candidate") {
+      await t.test("passes session identifiers as JSON strings and the remote CLI as one word", t => {
+        const { invoke, calls } = fixture(t, track);
+        const id = 'session "one"';
+        const remoteCli = "/opt/Operator's Tools/openclaw";
+        assert.equal(invoke(["archive", key, id, "--via", "ssh"], { ok: true },
+          { OPENCLAW_HANDOFF_REMOTE_CLI: remoteCli }).status, 0);
+        const [call] = calls();
+        assert.deepEqual(JSON.parse(call.input), { key, expectedSessionId: id, archived: true });
+        assert.ok(call.args.at(-1).includes("'/opt/Operator'\\''s Tools/openclaw' gateway call"), call.args.at(-1));
+      });
+    }
+  });
+}
