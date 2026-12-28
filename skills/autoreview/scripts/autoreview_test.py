@@ -2921,6 +2921,8 @@ class AutoreviewAuthFallbackTests(unittest.TestCase):
                 self.assertEqual(probe.call_args.args, ([
                     "/codex",
                     "-c",
+                    'cli_auth_credentials_store="file"',
+                    "-c",
                     AUTOREVIEW.codex_reviewer_keyring_backend_flag(),
                     "login",
                     "status",
@@ -3053,6 +3055,25 @@ class AutoreviewAuthFallbackTests(unittest.TestCase):
             ))
             probe.assert_not_called()
             self.assertIsNone(AUTOREVIEW.codex_file_auth_source(self.repo))
+
+    def test_login_probe_forces_verified_file_store_on_actual_command(self) -> None:
+        (self.home / "config.toml").write_text(
+            'cli_auth_credentials_store = "file"\n', encoding="utf-8",
+        )
+        with mock.patch.object(
+            AUTOREVIEW, "run_auth_status_probe",
+            return_value=subprocess.CompletedProcess([], 1, "", "Not logged in\n"),
+        ) as probe:
+            self.assertTrue(AUTOREVIEW.codex_subscription_login_missing(
+                self.repo, "/codex", self.root,
+                auth_flags=("-c", 'forced_login_method="chatgpt"'),
+            ))
+        command = probe.call_args.args[0]
+        self.assertIn('cli_auth_credentials_store="file"', command)
+        self.assertGreater(
+            command.index('cli_auth_credentials_store="file"'),
+            command.index('forced_login_method="chatgpt"'),
+        )
 
     def test_login_probe_skips_non_file_credential_stores(self) -> None:
         env = AUTOREVIEW.safe_engine_env(
@@ -3234,6 +3255,22 @@ class AutoreviewAuthFallbackTests(unittest.TestCase):
                     False, True, api_login_allowed=True,
                     chatgpt_login_allowed=True,
                 ),
+            )
+            system_config.write_text(
+                'model_provider = "gateway"\n'
+                'forced_login_method = "api"\n',
+                encoding="utf-8",
+            )
+            self.assertEqual(
+                AUTOREVIEW.codex_system_auth_policy(),
+                AUTOREVIEW.CodexSystemAuthPolicy(
+                    False, True, api_login_allowed=True,
+                    chatgpt_login_allowed=True,
+                    default_forced_login_method="api",
+                ),
+            )
+            system_config.write_text(
+                'model_provider = "gateway"\n', encoding="utf-8",
             )
             legacy_config.write_text(
                 'forced_login_method = "api"\n',
@@ -3959,6 +3996,7 @@ class AutoreviewAuthFallbackTests(unittest.TestCase):
         managed_provider_owns_auth: bool = False,
         managed_chatgpt_allowed: bool | None = None,
         managed_forced_login_method: str | None = None,
+        default_forced_login_method: str | None = None,
         probe_auth_error: bool = False, probe_auth_unavailable: bool = False,
         symlink_auth: bool = False, file_api_auth: bool = False,
         malformed_file_api_auth: bool = False,
@@ -4092,6 +4130,7 @@ class AutoreviewAuthFallbackTests(unittest.TestCase):
                             api_login_allowed=managed_api_allowed,
                             chatgpt_login_allowed=managed_chatgpt_allowed,
                             managed_forced_login_method=managed_forced_login_method,
+                            default_forced_login_method=default_forced_login_method,
                         )
                     ),
                 ), \
@@ -4235,6 +4274,21 @@ class AutoreviewAuthFallbackTests(unittest.TestCase):
         self.assertNotIn('model_provider="review_api"', commands[0])
         self.assertTrue((self.home / "auth.json").is_symlink())
         self.assertEqual(notice, "")
+
+    def test_operator_chatgpt_overrides_system_api_default_for_fallback(self) -> None:
+        commands, notice, output = self.run_codex_attempts(
+            [], symlink_auth=True, file_api_auth=True,
+            forced_login_method="chatgpt", managed_api_allowed=True,
+            managed_chatgpt_allowed=True, default_forced_login_method="api",
+        )
+        self.assertEqual(output, "clean")
+        self.assertEqual(len(commands), 1)
+        self.assertIn('model_provider="review_api"', commands[0])
+        self.assertTrue((self.home / "auth.json").is_symlink())
+        self.assertEqual(
+            notice,
+            "codex auth: no subscription login; using configured provider review_api\n",
+        )
 
     def test_malformed_symlinked_file_api_login_preserves_native_route(self) -> None:
         commands, notice, output = self.run_codex_attempts(

@@ -5987,6 +5987,7 @@ class CodexSystemAuthPolicy(NamedTuple):
     nonfile_credential_store: bool = False
     chatgpt_login_allowed: bool | None = None
     managed_forced_login_method: str | None = None
+    default_forced_login_method: str | None = None
 
 
 def codex_windows_program_data_path() -> Path:
@@ -6247,6 +6248,7 @@ def codex_system_auth_policy() -> CodexSystemAuthPolicy | None:
     api_login_allowed: bool | None = None
     chatgpt_login_allowed: bool | None = None
     managed_forced_login_method: str | None = None
+    default_forced_login_method: str | None = None
     nonfile_credential_store = False
     for config, managed in configs:
         features = config.get("features")
@@ -6291,10 +6293,10 @@ def codex_system_auth_policy() -> CodexSystemAuthPolicy | None:
                 or forced_login_method not in {"api", "chatgpt"}
             ):
                 return None
-            api_login_allowed = forced_login_method == "api"
-            chatgpt_login_allowed = forced_login_method == "chatgpt"
             if managed:
                 managed_forced_login_method = forced_login_method
+            else:
+                default_forced_login_method = forced_login_method
         provider_may_own_auth = provider_may_own_auth or any(
             key in config for key in ("profile", "profiles")
         )
@@ -6306,6 +6308,7 @@ def codex_system_auth_policy() -> CodexSystemAuthPolicy | None:
         nonfile_credential_store,
         chatgpt_login_allowed,
         managed_forced_login_method,
+        default_forced_login_method,
     )
 
 
@@ -7360,6 +7363,8 @@ def codex_effective_api_login_allowed(
         ):
             forced_login_method = value.strip().strip('"\'')
     if forced_login_method is None:
+        forced_login_method = policy.default_forced_login_method
+    if forced_login_method is None:
         return policy.api_login_allowed, True
     forced_api = forced_login_method == "api"
     forced_allowed = (
@@ -7554,6 +7559,8 @@ def codex_subscription_login_missing(
     command = [
         codex_bin,
         *auth_flags,
+        "-c",
+        'cli_auth_credentials_store="file"',
         "-c",
         backend_flag,
         "login",

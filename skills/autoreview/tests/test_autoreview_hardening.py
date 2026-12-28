@@ -8842,6 +8842,8 @@ os.execv(target, [str(target), *sys.argv[1:]])
                 "-c",
                 'cli_auth_credentials_store="file"',
                 "-c",
+                'cli_auth_credentials_store="file"',
+                "-c",
                 "features.secret_auth_storage=false",
                 "login",
                 "status",
