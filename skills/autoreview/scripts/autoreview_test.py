@@ -2940,14 +2940,9 @@ class AutoreviewAuthFallbackTests(unittest.TestCase):
                     self.repo, "/codex", self.root, env={},
                 ))
             self.assertIn("features.secret_auth_storage=false", probe.call_args.args[0])
-            with mock.patch.object(
-                AUTOREVIEW,
-                "codex_startup_auth_policy",
-                return_value=AUTOREVIEW.CodexStartupAuthPolicy(True, False),
-            ):
-                self.assertTrue(AUTOREVIEW.codex_environment_auth_present(
-                    self.repo, "/codex", env={},
-                ))
+            self.assertTrue(AUTOREVIEW.codex_environment_auth_present(
+                self.repo, env={},
+            ))
             legacy_config.write_text(
                 'model_provider = "openai"\n'
                 'cli_auth_credentials_store = "keyring"\n'
@@ -2983,6 +2978,17 @@ class AutoreviewAuthFallbackTests(unittest.TestCase):
             self.assertEqual(
                 AUTOREVIEW.codex_system_auth_policy(),
                 AUTOREVIEW.CodexSystemAuthPolicy(False, True, "auto"),
+            )
+            self.assertEqual(AUTOREVIEW.codex_file_auth_source(self.repo), source_auth)
+            system_requirements.write_text(
+                'allowed_login_methods = ["chatgpt"]\n',
+                encoding="utf-8",
+            )
+            self.assertEqual(
+                AUTOREVIEW.codex_system_auth_policy(),
+                AUTOREVIEW.CodexSystemAuthPolicy(
+                    False, True, api_login_allowed=False,
+                ),
             )
             system_requirements.unlink()
             mdm_config.return_value = {
@@ -3340,165 +3346,43 @@ class AutoreviewAuthFallbackTests(unittest.TestCase):
         state = result.stdout.strip()
         return result.returncode == 0 and bool(state) and not state.startswith("Z")
 
-    def test_codex_effective_policy_reports_login_and_provider_ownership(self) -> None:
-        cases = (
-            (
-                {"configRequirements": {"requirements": None}},
-                AUTOREVIEW.CodexStartupAuthPolicy(True, False),
-            ),
-            (
-                {"configRequirements": {"requirements": {"allowedLoginMethods": None}}},
-                AUTOREVIEW.CodexStartupAuthPolicy(None, False),
-            ),
-            (
-                {"configRequirements": {"requirements": {"allowedLoginMethods": ["api"]}}},
-                AUTOREVIEW.CodexStartupAuthPolicy(True, False),
-            ),
-            (
-                {"configRequirements": {"requirements": {
-                    "allowedLoginMethods": ["api"],
-                    "cliAuthCredentialsStore": "auto",
-                }}},
-                AUTOREVIEW.CodexStartupAuthPolicy(True, False, "auto"),
-            ),
-            (
-                {"configRequirements": {"requirements": {"allowedLoginMethods": ["chatgpt"]}}},
-                AUTOREVIEW.CodexStartupAuthPolicy(False, False),
-            ),
-            (
-                {"configRequirements": {"requirements": {
-                    "allowedLoginMethods": ["chatgpt"],
-                    "modelProvider": "gateway",
-                    "modelProviders": {"gateway": {"requires_openai_auth": False}},
-                }}},
-                AUTOREVIEW.CodexStartupAuthPolicy(False, True),
-            ),
-            (
-                {"configRequirements": {"requirements": {
-                    "allowedLoginMethods": ["chatgpt"],
-                    "modelProvider": "ollama",
-                }}},
-                AUTOREVIEW.CodexStartupAuthPolicy(False, True),
-            ),
-            (
-                {"configRequirements": {"requirements": {
-                    "allowedLoginMethods": ["chatgpt"],
-                    "modelProvider": "openai",
-                }}},
-                AUTOREVIEW.CodexStartupAuthPolicy(False, False),
-            ),
-            (
-                {"configRequirements": {"requirements": {}}},
-                AUTOREVIEW.CodexStartupAuthPolicy(None, False),
-            ),
-            ({}, None),
-        )
-        for payload, expected in cases:
-            with self.subTest(payload=payload), mock.patch.object(
-                AUTOREVIEW, "run_auth_status_probe", return_value=subprocess.CompletedProcess(
-                    [], 0, json.dumps(payload), "",
-                ),
-            ) as probe:
-                self.assertEqual(
-                    AUTOREVIEW.codex_startup_auth_policy(
-                        self.repo, "/codex", self.root,
-                        env={"HOME": str(self.root)},
-                        auth_flags=["-c", 'forced_login_method="api"'],
-                    ),
-                    expected,
-                )
-                self.assertEqual(
-                    probe.call_args.args,
-                    ([
-                        "/codex", "-c", 'forced_login_method="api"',
-                        "app-server", "--print-startup-config",
-                    ], self.root),
-                )
-
-    def test_codex_effective_policy_errors_are_unknown(self) -> None:
-        for result in (
-            None,
-            subprocess.CompletedProcess([], 1, "{}", "PRIVATE_SENTINEL"),
-            subprocess.CompletedProcess([], 0, "{", "PRIVATE_SENTINEL"),
-        ):
-            with self.subTest(result=result), mock.patch.object(
-                AUTOREVIEW, "run_auth_status_probe", return_value=result,
-            ):
-                self.assertIsNone(AUTOREVIEW.codex_startup_auth_policy(
-                    self.repo, "/codex", self.root,
-                    env={"HOME": str(self.root)},
-                ))
-
-    def test_codex_environment_auth_presence_uses_filtered_environment(self) -> None:
+    def test_codex_environment_auth_presence_uses_static_policy(self) -> None:
         keys = ("AZURE_OPENAI_API_KEY", "CODEX_API_KEY", "OPENAI_API_KEY")
-        with mock.patch.dict(os.environ, {key: "" for key in keys}), \
-                mock.patch.object(
-                    AUTOREVIEW, "codex_startup_auth_policy",
-                    return_value=AUTOREVIEW.CodexStartupAuthPolicy(True, False),
-                ) as policy:
-            self.assertFalse(AUTOREVIEW.codex_environment_auth_present(
-                self.repo, "/codex",
-            ))
-            policy.assert_called_once()
+        policy = AUTOREVIEW.CodexSystemAuthPolicy(False, False)
+        with mock.patch.object(
+            AUTOREVIEW, "codex_system_auth_policy", return_value=policy,
+        ), mock.patch.dict(os.environ, {key: "" for key in keys}):
+            self.assertFalse(AUTOREVIEW.codex_environment_auth_present(self.repo))
         for key in keys:
-            with self.subTest(key=key), mock.patch.dict(os.environ, {
-                    **{item: "" for item in keys}, key: "synthetic-credential",
-                }), mock.patch.object(
-                    AUTOREVIEW, "codex_startup_auth_policy",
-                    return_value=AUTOREVIEW.CodexStartupAuthPolicy(True, False),
-                ) as policy:
+            with self.subTest(key=key), mock.patch.object(
+                AUTOREVIEW, "codex_system_auth_policy", return_value=policy,
+            ), mock.patch.dict(os.environ, {
+                **{item: "" for item in keys}, key: "synthetic-credential",
+            }):
                 self.assertEqual(
-                    AUTOREVIEW.codex_environment_auth_present(self.repo, "/codex"),
+                    AUTOREVIEW.codex_environment_auth_present(self.repo),
                     key == "CODEX_API_KEY",
                 )
-                self.assertEqual(policy.call_count, 1)
 
     def test_codex_unknown_policy_preserves_native_route(self) -> None:
         with mock.patch.object(
-            AUTOREVIEW, "codex_startup_auth_policy", return_value=None,
+            AUTOREVIEW, "codex_system_auth_policy", return_value=None,
         ):
             for env in ({}, {"CODEX_API_KEY": "synthetic-credential"}):
                 with self.subTest(env=env):
                     self.assertTrue(AUTOREVIEW.codex_environment_auth_present(
-                        self.repo, "/codex", env=env,
+                        self.repo, env=env,
                     ))
 
     def test_codex_managed_provider_owns_auth(self) -> None:
         with mock.patch.object(
-            AUTOREVIEW, "codex_startup_auth_policy",
-            return_value=AUTOREVIEW.CodexStartupAuthPolicy(False, True),
+            AUTOREVIEW,
+            "codex_system_auth_policy",
+            return_value=AUTOREVIEW.CodexSystemAuthPolicy(False, True),
         ):
             self.assertTrue(AUTOREVIEW.codex_environment_auth_present(
-                self.repo, "/codex", env={"OPENAI_API_KEY": "synthetic-credential"},
+                self.repo, env={"OPENAI_API_KEY": "synthetic-credential"},
             ))
-
-    def test_codex_managed_provider_environment_key_preserves_native_auth(self) -> None:
-        provider = {
-            "requires_openai_auth": True,
-            "env_key": "OPENAI_API_KEY",
-        }
-        payload = {"configRequirements": {"requirements": {
-            "allowedLoginMethods": ["chatgpt"],
-            "modelProvider": "gateway",
-            "modelProviders": {"gateway": provider},
-        }}}
-        for env_key, env, expected in (
-            ("OPENAI_API_KEY", {"OPENAI_API_KEY": "synthetic-credential"}, True),
-            ("OpenAI_API_KEY", {"OPENAI_API_KEY": "synthetic-credential"}, True),
-            ("OPENAI_API_KEY", {}, True),
-            (None, {}, False),
-        ):
-            provider["env_key"] = env_key
-            result = subprocess.CompletedProcess([], 0, json.dumps(payload), "")
-            with self.subTest(env_key=env_key, env=env), mock.patch.object(
-                AUTOREVIEW, "run_auth_status_probe", return_value=result,
-            ):
-                self.assertEqual(
-                    AUTOREVIEW.codex_environment_auth_present(
-                        self.repo, "/codex", env=env,
-                    ),
-                    expected,
-                )
 
     def test_codex_probes_use_canonical_relative_operator_home(self) -> None:
         operator_home = self.home
@@ -3510,12 +3394,21 @@ class AutoreviewAuthFallbackTests(unittest.TestCase):
         args.codex_config = []
         environments = []
 
+        def record_environment(env):
+            codex_home = Path(env["CODEX_HOME"])
+            environments.append((
+                codex_home,
+                codex_home != operator_home,
+                (codex_home / "auth.json").is_file(),
+                os.path.samefile(codex_home / "auth.json", operator_home / "auth.json"),
+            ))
+
         def login_missing(_repo, _codex_bin, _cwd, *, env=None, auth_flags=()):
-            environments.append(env)
+            record_environment(env)
             return True
 
-        def environment_present(_repo, _codex_bin, *, env=None, auth_flags=()):
-            environments.append(env)
+        def environment_present(_repo, *, env=None, auth_flags=()):
+            record_environment(env)
             return False
 
         with contextlib.chdir(self.repo), mock.patch.dict(
@@ -3534,10 +3427,9 @@ class AutoreviewAuthFallbackTests(unittest.TestCase):
             with self.assertRaises(AUTOREVIEW.ReviewerUnavailable):
                 AUTOREVIEW.run_codex(args, self.repo, "same review input")
         self.assertEqual(len(environments), 2)
-        self.assertTrue(all(
-            environment["CODEX_HOME"] == str(operator_home)
-            for environment in environments
-        ))
+        self.assertEqual(environments[0][0], environments[1][0])
+        self.assertTrue(all(isolated and linked and same_file
+                            for _home, isolated, linked, same_file in environments))
 
     def test_codex_probes_use_empty_runtime_home_for_unsafe_source(self) -> None:
         unsafe_home = self.repo / "operator"
@@ -3561,7 +3453,7 @@ class AutoreviewAuthFallbackTests(unittest.TestCase):
             record_environment(env)
             return True
 
-        def environment_present(_repo, _codex_bin, *_args, env=None, **_kwargs):
+        def environment_present(_repo, *, env=None, **_kwargs):
             record_environment(env)
             return False
 
@@ -3595,16 +3487,6 @@ class AutoreviewAuthFallbackTests(unittest.TestCase):
             listener.listen(1)
             listener.settimeout(5)
             port = listener.getsockname()[1]
-            provider = {
-                "requires_openai_auth": True,
-                "env_key": "OpenAI_API_KEY",
-            }
-            payload = {"configRequirements": {"requirements": {
-                "allowedLoginMethods": ["chatgpt"],
-                "modelProvider": "gateway",
-                "modelProviders": {"gateway": provider},
-            }}}
-            policy = subprocess.CompletedProcess([], 0, json.dumps(payload), "")
             with mock.patch.object(sys, "argv", [
                 "autoreview", "--no-web-search", "--engine-timeout-seconds", "30",
             ]):
@@ -3635,7 +3517,9 @@ class AutoreviewAuthFallbackTests(unittest.TestCase):
             ), mock.patch.object(
                 AUTOREVIEW, "codex_subscription_login_missing", return_value=True,
             ), mock.patch.object(
-                AUTOREVIEW, "run_auth_status_probe", return_value=policy,
+                AUTOREVIEW,
+                "codex_system_auth_policy",
+                return_value=AUTOREVIEW.CodexSystemAuthPolicy(False, True),
             ), mock.patch.object(
                 AUTOREVIEW, "codex_command", side_effect=reviewer_command,
             ):
@@ -3647,40 +3531,6 @@ class AutoreviewAuthFallbackTests(unittest.TestCase):
             with connection:
                 self.assertEqual(connection.recv(64), b"reviewer-started")
             self.assertFalse((self.home / "auth.json").exists())
-
-    def test_codex_managed_provider_bearer_precedes_account_auth(self) -> None:
-        provider = {
-            "requires_openai_auth": True,
-            "experimental_bearer_token": "synthetic-provider-token",
-        }
-        payload = {"configRequirements": {"requirements": {
-            "allowedLoginMethods": ["chatgpt"],
-            "modelProvider": "gateway",
-            "modelProviders": {"gateway": provider},
-        }}}
-        for bearer, expected in (
-            ("synthetic-provider-token", True), ("", True), (None, False),
-        ):
-            with self.subTest(bearer=bearer):
-                provider["experimental_bearer_token"] = bearer
-                result = subprocess.CompletedProcess([], 0, json.dumps(payload), "")
-                with mock.patch.object(
-                    AUTOREVIEW, "run_auth_status_probe", return_value=result,
-                ):
-                    self.assertEqual(
-                        AUTOREVIEW.codex_environment_auth_present(
-                            self.repo, "/codex", env={},
-                        ),
-                        expected,
-                    )
-        provider["experimental_bearer_token"] = 42
-        result = subprocess.CompletedProcess([], 0, json.dumps(payload), "")
-        with mock.patch.object(
-            AUTOREVIEW, "run_auth_status_probe", return_value=result,
-        ):
-            self.assertIsNone(AUTOREVIEW.codex_startup_auth_policy(
-                self.repo, "/codex", self.repo, env={},
-            ))
 
     def run_codex_attempts(
         self, failures: list[str], *, explicit: bool = False,
@@ -3773,11 +3623,12 @@ class AutoreviewAuthFallbackTests(unittest.TestCase):
                 mock.patch.object(AUTOREVIEW, "resolve_command", return_value=sys.executable), \
                 mock.patch.object(AUTOREVIEW, "ensure_codex_isolation_supported"), \
                 mock.patch.object(
-                    AUTOREVIEW, "codex_startup_auth_policy",
+                    AUTOREVIEW, "codex_system_auth_policy",
                     return_value=(
-                        None if policy_unavailable else AUTOREVIEW.CodexStartupAuthPolicy(
-                            managed_api_allowed and forced_login_method != "chatgpt",
+                        None if policy_unavailable else AUTOREVIEW.CodexSystemAuthPolicy(
+                            False,
                             managed_provider_owns_auth,
+                            api_login_allowed=managed_api_allowed,
                         )
                     ),
                 ), \
@@ -3816,14 +3667,10 @@ class AutoreviewAuthFallbackTests(unittest.TestCase):
         self.assertEqual(notice, "")
 
     def test_no_fallback_system_provider_keeps_native_reviewer(self) -> None:
-        with mock.patch.object(
-            AUTOREVIEW,
-            "codex_system_auth_policy",
-            return_value=AUTOREVIEW.CodexSystemAuthPolicy(os.name == "nt", True),
-        ):
-            commands, notice, output = self.run_codex_attempts(
-                [], configured=False, login_missing=True, no_fallback=True,
-            )
+        commands, notice, output = self.run_codex_attempts(
+            [], configured=False, login_missing=True, no_fallback=True,
+            managed_provider_owns_auth=True,
+        )
         self.assertEqual(output, "clean")
         self.assertEqual(len(commands), 1)
         self.assertEqual(notice, "")
@@ -4007,51 +3854,29 @@ output_path.write_text("clean", encoding="utf-8")
             "--engine-timeout-seconds", "30",
         ]):
             args = AUTOREVIEW.reviewer_args(AUTOREVIEW.parse_args())[0]
-        cases = (
-            (
-                "legacy-keyring",
-                AUTOREVIEW.CodexSystemAuthPolicy(False, False, "keyring"),
-                None,
+        with (
+            mock.patch.object(AUTOREVIEW, "ensure_codex_isolation_supported"),
+            mock.patch.object(
+                AUTOREVIEW,
+                "codex_system_auth_policy",
+                return_value=AUTOREVIEW.CodexSystemAuthPolicy(
+                    False, False, "keyring",
+                ),
             ),
-            (
-                "legacy-auto",
-                AUTOREVIEW.CodexSystemAuthPolicy(False, False, "auto"),
-                None,
-            ),
-            (
-                "requirements-auto",
-                AUTOREVIEW.CodexSystemAuthPolicy(False, False),
-                AUTOREVIEW.CodexStartupAuthPolicy(True, False, "auto"),
-            ),
+        ):
+            output = AUTOREVIEW.run_codex(args, self.repo, "same review input")
+        self.assertEqual(output, "clean")
+        self.assertEqual(
+            (self.home / "keyring-trace").read_text(encoding="utf-8").splitlines(),
+            ["login:direct:True", "exec:direct:True"],
         )
-        for label, system_policy, startup_policy in cases:
-            with (
-                self.subTest(label=label),
-                mock.patch.object(AUTOREVIEW, "ensure_codex_isolation_supported"),
-                mock.patch.object(
-                    AUTOREVIEW,
-                    "codex_system_auth_policy",
-                    return_value=system_policy,
-                ),
-                mock.patch.object(
-                    AUTOREVIEW,
-                    "codex_startup_auth_policy",
-                    return_value=startup_policy,
-                ),
-            ):
-                output = AUTOREVIEW.run_codex(args, self.repo, "same review input")
-            self.assertEqual(output, "clean")
-            self.assertEqual(
-                (self.home / "keyring-trace").read_text(encoding="utf-8").splitlines(),
-                ["login:direct:True", "exec:direct:True"],
-            )
-            (self.home / "keyring-trace").unlink()
 
-    def test_probe_and_reviewer_use_staged_file_account_over_system_keyring(self) -> None:
+    def test_managed_auto_stages_file_account_instead_of_operator_keyring(self) -> None:
         (self.home / "auth.json").write_text(
             '{"OPENAI_API_KEY":"synthetic-file-account"}',
             encoding="utf-8",
         )
+        (self.home / "direct-login").write_text("synthetic-keyring-account")
         trace = self.root / "file-auth-trace"
         binary = write_executable(
             self.root / "codex-file-auth-fixture.py",
@@ -4067,9 +3892,10 @@ stores = [value.split("=", 1)[1].strip('"') for value in flags
           if value.startswith("cli_auth_credentials_store=")]
 store = stores[-1] if stores else "keyring"
 present = store == "file" and (home / "auth.json").is_file()
+keyring_present = (home / "direct-login").exists()
 kind = "login" if args[-2:] == ["login", "status"] else "exec"
 with Path(os.environ["AUTOREVIEW_FAKE_AUTH_TRACE"]).open("a", encoding="utf-8") as output:
-    output.write(f"{kind}:{store}:{present}\n")
+    output.write(f"{kind}:{store}:{present}:{keyring_present}\n")
 if kind == "login":
     print("Logged in" if present else "Not logged in", file=sys.stderr)
     raise SystemExit(0 if present else 1)
@@ -4092,19 +3918,16 @@ output_path.write_text("clean", encoding="utf-8")
             mock.patch.object(
                 AUTOREVIEW,
                 "codex_system_auth_policy",
-                return_value=AUTOREVIEW.CodexSystemAuthPolicy(True, False),
-            ),
-            mock.patch.object(
-                AUTOREVIEW,
-                "codex_startup_auth_policy",
-                return_value=AUTOREVIEW.CodexStartupAuthPolicy(True, False),
+                return_value=AUTOREVIEW.CodexSystemAuthPolicy(
+                    True, False, "auto",
+                ),
             ),
         ):
             output = AUTOREVIEW.run_codex(args, self.repo, "same review input")
         self.assertEqual(output, "clean")
         self.assertEqual(
             trace.read_text(encoding="utf-8").splitlines(),
-            ["login:file:True", "exec:file:True"],
+            ["login:file:True:False", "exec:file:True:False"],
         )
 
     def test_login_probe_timeout_keeps_subscription_first(self) -> None:

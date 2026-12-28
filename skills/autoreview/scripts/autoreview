@@ -6056,6 +6056,7 @@ class CodexSystemAuthPolicy(NamedTuple):
     encrypted_keyring: bool
     provider_may_own_auth: bool
     managed_credential_store: str | None = None
+    api_login_allowed: bool | None = None
 
 
 def codex_windows_program_data_path() -> Path:
@@ -6248,6 +6249,7 @@ def codex_system_auth_policy() -> CodexSystemAuthPolicy | None:
     provider: str | None = None
     provider_may_own_auth = False
     managed_credential_store: str | None = None
+    api_login_allowed: bool | None = None
     for config, managed in configs:
         features = config.get("features")
         configured_keyring = (
@@ -6270,6 +6272,18 @@ def codex_system_auth_policy() -> CodexSystemAuthPolicy | None:
             ):
                 return None
             managed_credential_store = configured_store
+        allowed_login_methods = config.get("allowed_login_methods")
+        if managed and allowed_login_methods is not None:
+            if not isinstance(allowed_login_methods, list) or not all(
+                isinstance(method, str) for method in allowed_login_methods
+            ):
+                return None
+            api_login_allowed = "api" in allowed_login_methods
+        forced_login_method = config.get("forced_login_method")
+        if forced_login_method is not None:
+            if forced_login_method not in {"api", "chatgpt"}:
+                return None
+            api_login_allowed = forced_login_method == "api"
         provider_may_own_auth = provider_may_own_auth or any(
             key in config for key in ("profile", "profiles")
         )
@@ -6277,6 +6291,7 @@ def codex_system_auth_policy() -> CodexSystemAuthPolicy | None:
         encrypted_keyring,
         provider_may_own_auth or (provider is not None and provider != "openai"),
         managed_credential_store,
+        api_login_allowed,
     )
 
 
@@ -6688,7 +6703,7 @@ def codex_file_auth_source(repo: Path) -> Path | None:
     system_policy = codex_system_auth_policy()
     if (
         system_policy is None
-        or system_policy.managed_credential_store not in {None, "file"}
+        or system_policy.managed_credential_store not in {None, "auto", "file"}
     ):
         return None
     config = load_codex_auth_config(source_home / "config.toml")
@@ -7321,108 +7336,26 @@ def codex_subscription_login_missing(
 
 def codex_environment_auth_present(
     repo: Path,
-    codex_bin: str,
     *,
     env: dict[str, str] | None = None,
     auth_flags: Sequence[str] = (),
 ) -> bool:
     if env is None:
-        env = safe_engine_env(repo, [Path(codex_bin).parent], engine="codex")
+        env = safe_engine_env(repo, engine="codex")
     system_policy = codex_system_auth_policy()
     if system_policy is None or system_policy.provider_may_own_auth:
         return True
     has_codex_api_key = bool(env.get("CODEX_API_KEY", "").strip())
-    policy = codex_startup_auth_policy(
-        repo, codex_bin, safe_temp_root(repo, engine="codex"),
-        env=env, auth_flags=auth_flags,
-    )
-    if policy is None:
-        return True
-    if policy.managed_provider_owns_auth:
-        return True
-    return has_codex_api_key and policy.api_login_allowed is not False
-
-
-class CodexStartupAuthPolicy(NamedTuple):
-    api_login_allowed: bool | None
-    managed_provider_owns_auth: bool
-    managed_credential_store: str | None = None
-
-
-def codex_startup_auth_policy(
-    repo: Path,
-    codex_bin: str,
-    cwd: Path,
-    *,
-    env: dict[str, str] | None = None,
-    auth_flags: Sequence[str] = (),
-) -> CodexStartupAuthPolicy | None:
-    if env is None:
-        env = safe_engine_env(repo, [Path(codex_bin).parent], engine="codex")
-    result = run_auth_status_probe(
-        [codex_bin, *auth_flags, "app-server", "--print-startup-config"], cwd,
-        env=env, label="codex login policy",
-    )
-    if result is None or result.returncode != 0:
-        return None
-    try:
-        payload = json.loads(result.stdout)
-        config_requirements = payload["configRequirements"]
-        if not isinstance(config_requirements, dict) or "requirements" not in config_requirements:
-            return None
-        requirements = config_requirements["requirements"]
-        if requirements is None:
-            return CodexStartupAuthPolicy(True, False)
-        if not isinstance(requirements, dict):
-            return None
-        allowed = requirements.get("allowedLoginMethods")
-        api_login_allowed = (
-            "api" in allowed if isinstance(allowed, list) else None
-        )
-        managed_credential_store = requirements.get("cliAuthCredentialsStore")
-        if (
-            managed_credential_store is not None
-            and (
-                not isinstance(managed_credential_store, str)
-                or managed_credential_store not in {
-                    "auto", "file", "keyring", "ephemeral",
-                }
-            )
-        ):
-            return None
-        provider_id = requirements.get("modelProvider")
-        if provider_id is not None and not isinstance(provider_id, str):
-            return None
-        managed_provider_owns_auth = (
-            isinstance(provider_id, str) and provider_id != "openai"
-        )
-        providers = requirements.get("modelProviders")
-        if isinstance(provider_id, str) and isinstance(providers, dict):
-            provider = providers.get(provider_id)
-            if isinstance(provider, dict):
-                requires_openai_auth = provider.get("requires_openai_auth", False)
-                if not isinstance(requires_openai_auth, bool):
-                    return None
-                env_key = provider.get("env_key")
-                if env_key is not None and not isinstance(env_key, str):
-                    return None
-                provider_environment_auth = isinstance(env_key, str)
-                bearer_token = provider.get("experimental_bearer_token")
-                if bearer_token is not None and not isinstance(bearer_token, str):
-                    return None
-                provider_bearer_auth = isinstance(bearer_token, str)
-                managed_provider_owns_auth = (
-                    not requires_openai_auth
-                    or provider_environment_auth
-                    or provider_bearer_auth
-                )
-        return CodexStartupAuthPolicy(
-            api_login_allowed,
-            managed_provider_owns_auth,
-            managed_credential_store,
-        )
-    except (json.JSONDecodeError, KeyError, TypeError):
-        return None
+    if not has_codex_api_key or system_policy.api_login_allowed is False:
+        return False
+    forced_login_method: str | None = None
+    for index, flag in enumerate(auth_flags[:-1]):
+        if flag != "-c":
+            continue
+        key, separator, value = auth_flags[index + 1].partition("=")
+        if separator and key.strip() == "forced_login_method":
+            forced_login_method = value.strip().strip('"\'')
+    return forced_login_method != "chatgpt"
 
 
 def _bound_codex_display_tail(
@@ -7674,6 +7607,7 @@ def run_codex(args: argparse.Namespace, repo: Path, prompt: str) -> str:
             )
             codex_bin = resolve_command(args.codex_bin, repo)
             file_auth_source: Path | None = None
+            file_auth_linked = False
             if not command_auth:
                 source_codex_home = codex_source_home(repo)
                 runtime_codex_home.mkdir(parents=True, exist_ok=True)
@@ -7686,15 +7620,24 @@ def run_codex(args: argparse.Namespace, repo: Path, prompt: str) -> str:
                 login_auth_flags = list(route[0])
                 file_auth_source = codex_file_auth_source(repo)
                 if file_auth_source is not None:
-                    startup_policy = codex_startup_auth_policy(
-                        repo, codex_bin, temp_root, env=subscription_env,
-                        auth_flags=login_auth_flags,
+                    try:
+                        file_auth_linked = prepare_codex_runtime_auth(
+                            repo, runtime_codex_home,
+                        )
+                    except (OSError, SystemExit):
+                        if auth_fallback is None:
+                            raise
+                        provider, route = auth_fallback
+                        command_auth = True
+                        print(
+                            "codex auth: subscription file authentication is unavailable; "
+                            f"using configured provider {provider}",
+                            file=sys.stderr, flush=True,
+                        )
+                if file_auth_linked:
+                    subscription_env = codex_runtime_env(
+                        repo, runtime_root, codex_bin, file_auth_linked=True,
                     )
-                    if (
-                        startup_policy is not None
-                        and startup_policy.managed_credential_store not in {None, "file"}
-                    ):
-                        file_auth_source = None
                 file_store_flag = 'cli_auth_credentials_store="file"'
                 if (
                     file_auth_source is not None
@@ -7703,7 +7646,7 @@ def run_codex(args: argparse.Namespace, repo: Path, prompt: str) -> str:
                     login_auth_flags.extend([
                         "-c", file_store_flag,
                     ])
-                if codex_subscription_login_missing(
+                if not command_auth and codex_subscription_login_missing(
                     repo, codex_bin, temp_root, env=subscription_env,
                     auth_flags=login_auth_flags,
                 ):
@@ -7715,7 +7658,7 @@ def run_codex(args: argparse.Namespace, repo: Path, prompt: str) -> str:
                             file=sys.stderr, flush=True,
                         )
                     elif not codex_environment_auth_present(
-                        repo, codex_bin, env=subscription_env,
+                        repo, env=subscription_env,
                         auth_flags=login_auth_flags,
                     ):
                         raise ReviewerUnavailable(
@@ -7725,10 +7668,13 @@ def run_codex(args: argparse.Namespace, repo: Path, prompt: str) -> str:
                         )
             auth_config = prepare_codex_inference_config(route, runtime_root)
             auth_config = stage_codex_auth_helper(repo, runtime_root, auth_config)
-            file_auth_linked = (
+            file_auth_linked = bool(
                 not command_auth
                 and file_auth_source is not None
-                and prepare_codex_runtime_auth(repo, runtime_codex_home)
+                and (
+                    file_auth_linked
+                    or prepare_codex_runtime_auth(repo, runtime_codex_home)
+                )
             )
             attempts = list(enumerate(models))
             while attempts:

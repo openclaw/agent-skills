@@ -8731,7 +8731,7 @@ os.execv(target, [str(target), *sys.argv[1:]])
             self.assertFalse(invocations.exists())
 
     @unittest.skipIf(os.name == "nt", "the fake executable is POSIX-only")
-    def test_codex_probe_uses_source_auth_policy_and_run_isolation(self) -> None:
+    def test_codex_probe_uses_source_auth_status_and_run_isolation(self) -> None:
         with tempfile.TemporaryDirectory() as tempdir:
             root = Path(tempdir)
             repo = init_repo(root)
@@ -8750,10 +8750,15 @@ os.execv(target, [str(target), *sys.argv[1:]])
                 '{"token":"test-token-placeholder"}',
                 encoding="utf-8",
             )
-            (source_home / "config.toml").write_text(
+            source_config = source_home / "config.toml"
+            source_config.write_text(
+                'chatgpt_base_url = "http://127.0.0.1:9/interactive-only"\n'
                 'cli_auth_credentials_store = "file"\n',
                 encoding="utf-8",
             )
+            source_cache = source_home / "cache" / "sentinel"
+            source_cache.parent.mkdir()
+            source_cache.write_bytes(b"unchanged")
             invocations = root / "codex-invocations.jsonl"
             record = root / "codex-record.json"
             env = os.environ.copy()
@@ -8766,6 +8771,11 @@ os.execv(target, [str(target), *sys.argv[1:]])
             )
             auth_before = source_auth.read_bytes()
             links_before = source_auth.stat().st_nlink
+            source_files_before = {
+                path.relative_to(source_home): path.read_bytes()
+                for path in source_home.rglob("*")
+                if path.is_file()
+            }
 
             dry_run = subprocess.run(
                 [
@@ -8790,6 +8800,14 @@ os.execv(target, [str(target), *sys.argv[1:]])
             self.assertRegex(dry_run.stdout, r"engine check: codex[^\n]* OK\b")
             self.assertEqual(source_auth.read_bytes(), auth_before)
             self.assertEqual(source_auth.stat().st_nlink, links_before)
+            self.assertEqual(
+                {
+                    path.relative_to(source_home): path.read_bytes()
+                    for path in source_home.rglob("*")
+                    if path.is_file()
+                },
+                source_files_before,
+            )
             probe_invocations = [
                 json.loads(line)
                 for line in invocations.read_text(encoding="utf-8").splitlines()
@@ -8824,14 +8842,8 @@ os.execv(target, [str(target), *sys.argv[1:]])
                 json.loads(line)
                 for line in invocations.read_text(encoding="utf-8").splitlines()
             ]
-            self.assertEqual(len(run_invocations), len(probe_invocations) + 3)
+            self.assertEqual(len(run_invocations), len(probe_invocations) + 2)
             self.assertEqual(run_invocations[0]["argv"], ["--version"])
-            self.assertEqual(run_invocations[-3]["argv"], [
-                "-c",
-                'cli_auth_credentials_store="file"',
-                "app-server",
-                "--print-startup-config",
-            ])
             self.assertEqual(run_invocations[-2]["argv"], [
                 "-c",
                 'cli_auth_credentials_store="file"',
@@ -8841,6 +8853,10 @@ os.execv(target, [str(target), *sys.argv[1:]])
                 "status",
             ])
             self.assertIn("exec", run_invocations[-1]["argv"])
+            self.assertFalse(any(
+                "app-server" in invocation["argv"]
+                for invocation in run_invocations
+            ))
 
             def normalized_runtime_env(invocation: dict[str, object]) -> dict[str, str]:
                 selected = invocation["env"]
@@ -8864,19 +8880,17 @@ os.execv(target, [str(target), *sys.argv[1:]])
 
             isolated_invocations = [
                 *probe_invocations,
-                *run_invocations[:len(probe_invocations)],
-                run_invocations[-1],
+                *run_invocations,
             ]
             for invocation in isolated_invocations:
                 self.assertEqual(
                     normalized_runtime_env(probe_invocations[0]),
                     normalized_runtime_env(invocation),
                 )
-            for source_policy_invocation in run_invocations[-3:-1]:
-                source_policy_env = source_policy_invocation["env"]
-                self.assertIsInstance(source_policy_env, dict)
-                self.assertEqual(source_policy_env["CODEX_HOME"], str(source_home))
-                self.assertIsNone(source_policy_env["XDG_CACHE_HOME"])
+            source_status_env = run_invocations[-2]["env"]
+            self.assertIsInstance(source_status_env, dict)
+            self.assertNotEqual(source_status_env["CODEX_HOME"], str(source_home))
+            self.assertIsNotNone(source_status_env["XDG_CACHE_HOME"])
 
     @unittest.skipIf(os.name == "nt", "the fake executable is POSIX-only")
     def test_dry_run_flag_exits_zero_when_bundle_and_engine_resolve(self) -> None:
