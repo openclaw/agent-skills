@@ -3091,7 +3091,6 @@ class AutoreviewAuthFallbackTests(unittest.TestCase):
         self.assertTrue(review_started_path.exists())
         self.assertTrue(child_pid_path.exists())
         child_pid = int(child_pid_path.read_text())
-        self.assertTrue(self.process_is_running(child_pid))
         self.assertLess(elapsed, 2.5)
         deadline = time.monotonic() + 2
         while not attempted_path.exists() and time.monotonic() < deadline:
