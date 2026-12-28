@@ -6490,7 +6490,10 @@ time.sleep(60)
                 self.assertEqual(env["ALL_PROXY"], "socks5://proxy.example.invalid:1080")
                 self.assertEqual(env["DO_NOT_TRACK"], "1")
                 self.assertEqual(env["DISABLE_TELEMETRY"], "1")
-                self.assertEqual(env["CODEX_HOME"], "/tmp/codex-auth")
+                self.assertEqual(
+                    env["CODEX_HOME"],
+                    str(Path("/tmp/codex-auth").resolve()),
+                )
                 if os.name == "nt":
                     self.assertNotIn("DBUS_SESSION_BUS_ADDRESS", env)
                 else:
