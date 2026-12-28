@@ -70,17 +70,32 @@ remote_word() {
 }
 
 remote_cli_word() {
+  local home
   case "$1" in
     "~/"*) printf '"$HOME"/'; remote_word "${1#\~/}" ;;
     '$HOME/'*) printf '"$HOME"/'; remote_word "${1#\$HOME/}" ;;
     '${HOME}/'*) printf '"$HOME"/'; remote_word "${1#*\}/}" ;;
+    '~'*/*)
+      home="${1%%/*}"
+      if [[ "$home" =~ ^~[a-zA-Z0-9_.-]+$ ]]; then
+        printf '%s/' "$home"
+        remote_word "${1#*/}"
+      else
+        remote_word "$1"
+      fi ;;
     *) remote_word "$1" ;;
   esac
 }
 
 message_charset() {
-  local setting="${LC_ALL:-${LC_CTYPE:-${LANG:-C}}}" info charset
+  local setting="${LC_ALL:-${LC_CTYPE:-${LANG:-C}}}" info charset candidate
   case "${PYTHONUTF8:-}:$setting" in 1:*|:C|:POSIX) printf 'UTF-8'; return ;; esac
+  if [[ -z "${LC_ALL:-}" && "${PYTHONCOERCECLOCALE:-}" != 0 && ( "$setting" = C || "$setting" = POSIX ) ]]; then
+    for candidate in C.UTF-8 C.utf8 UTF-8; do
+      info="$(LC_ALL="$candidate" locale charmap 2>&1)" || continue
+      case "$info" in UTF-8|UTF8|utf8) printf 'UTF-8'; return ;; esac
+    done
+  fi
   info="$(locale charmap 2>&1)" || { echo "Cannot determine the message encoding. Install locale or use PYTHONUTF8=1." >&2; return 1; }
   charset="${info##*$'\n'}"
   if [ "$info" != "$charset" ] && [ "${PYTHONUTF8:-}" != 0 ]; then
@@ -158,8 +173,8 @@ case "$cmd" in
     [ -n "$project" ] || { echo "no project id: pass --project or set OPENCLAW_HANDOFF_PROJECT" >&2; exit 2; }
     [ -f "$message_file" ] || { echo "no such message file: $message_file" >&2; exit 2; }
     charset="$(message_charset)"
-    params="$(printf '%s\0' "$agent" "$project" "$label" "$name" "$base" "$message_file" |
-      node "$handoff_helper" create-params "$dry" "$charset" 3< "$message_file")"
+    params="$(printf '%s\0' "$agent" "$project" "$label" "$name" "$base" |
+      node "$handoff_helper" create-params "$dry" "$charset" "$message_file" 3< "$message_file")"
     if [ "$dry" = 1 ]; then printf '%s\n' "$params"; exit 0; fi
     [ "$via" = ssh ] || require_url
     out="$(gateway_call "$via" sessions.create "$params")" || { printf '%s\n' "$out" >&2; exit 1; }

@@ -27,7 +27,9 @@ use the local character encoding reported by `locale charmap`. Non-UTF-8
 locales require the POSIX `iconv` utility. The C and POSIX defaults use
 UTF-8, as does fallback to the C locale when the requested locale is
 unavailable. Existing `PYTHONUTF8=1` (force UTF-8) and `PYTHONUTF8=0` (use the
-locale) settings still apply. Commands never invoke a Python interpreter.
+locale) settings still apply. With only `LANG=C`, the launcher uses an
+available UTF-8 locale unless `PYTHONCOERCECLOCALE=0` disables coercion.
+Commands never invoke a Python interpreter.
 
 ## Setup (once per machine)
 
@@ -123,7 +125,8 @@ identity, not the human. Use only when the human asks for it; never change
 Gateway config or restart anything from this path.
 
 A remote CLI path beginning with `~/`, `$HOME/`, or `${HOME}/` resolves in the SSH login user's
-home before `sudo` switches to the service user.
+home before `sudo` switches to the service user. A `~user/` prefix uses
+that account's home on the Gateway host.
 
 ## Don'ts
 

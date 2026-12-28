@@ -88,8 +88,8 @@ function fields(fd, charset) {
   return decode(readFileSync(fd), process.platform === "darwin" ? "UTF-8" : charset, "handoff arguments").split("\0");
 }
 
-function createParams([dry, charset]) {
-  const [agentId, projectId, label, name, base, path] = fields(0, charset);
+function createParams([dry, charset, path]) {
+  const [agentId, projectId, label, name, base] = fields(0, charset);
   const message = decode(readFileSync(3), charset, path).replace(/\r\n?/g, "\n");
   const params = { agentId, label, message, projectId, worktree: true, worktreeBaseRef: base };
   if (name) params.worktreeName = name;

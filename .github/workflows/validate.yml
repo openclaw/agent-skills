@@ -113,6 +113,11 @@ jobs:
       - name: Install development typechecker
         if: ${{ matrix.group == 'all' || matrix.group == 'core' }}
         run: npm ci --ignore-scripts
+      - name: Prepare the Latin-1 locale for Team Handoff
+        if: runner.os == 'Linux'
+        run: |
+          sudo -n localedef -i en_US -f ISO-8859-1 en_US.ISO-8859-1
+          test "$(LC_ALL=en_US.ISO-8859-1 locale charmap)" = ISO-8859-1
       - name: Check skills
         run: python scripts/check-skills --group ${{ matrix.group }}
 

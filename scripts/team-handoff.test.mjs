@@ -259,6 +259,24 @@ for (const track of tracks) {
     });
 
     if (process.platform === "linux") {
+      await t.test("opens raw pathname bytes separately from UTF-8 handoff content", t => {
+        const { launcher, invoke } = fixture(t, track);
+        const args = ["-c", "file=$(printf 'caf\\351.md'); printf 'valid' > \"$file\"; exec /bin/bash \"$1\" create --label ascii --message-file \"$file\" --dry-run", "raw-path", launcher];
+        const result = invoke([], {}, { LC_ALL: "C.UTF-8", PYTHONUTF8: "1" }, args);
+        assert.equal(result.status, 0, result.stderr);
+        assert.equal(JSON.parse(result.stdout).message, "valid…");
+      });
+
+      await t.test("coerces the C locale unless the operator disables coercion", t => {
+        const { invoke, calls } = fixture(t, track);
+        const env = { LANG: "C", LC_ALL: undefined, PYTHONUTF8: "0" };
+        const coerced = invoke([...create, "--dry-run"], {}, env);
+        assert.equal(coerced.status, 0, coerced.stderr);
+        assert.equal(JSON.parse(coerced.stdout).message, "first\n" + "🦊".repeat(74) + "…");
+        assert.equal(invoke([...create, "--dry-run"], {}, { ...env, PYTHONCOERCECLOCALE: "0" }).status, 1);
+        assert.deepEqual(calls(), []);
+      });
+
       await t.test("uses UTF-8 when the requested locale is unavailable", t => {
         const { invoke } = fixture(t, track);
         const result = invoke([...create, "--dry-run"], {}, { LC_ALL: "no_such_LOCALE.UTF-8" });
@@ -275,19 +293,27 @@ for (const track of tracks) {
         assert.equal(result.status, 0, result.stderr);
         assert.equal(calls().at(-1).args[4], join(home, ".local/bin/openclaw"));
       }
+      const rootHome = run("/bin/sh", ["-c", "printf '%s' ~root"]).stdout;
+      assert.ok(rootHome.startsWith("/"));
+      assert.equal(invoke(["probe", "--via", "ssh"], {},
+        { OPENCLAW_HANDOFF_REMOTE_CLI: "~root/.local/bin/openclaw", FIXTURE_PARSE_SSH: "1" }).status, 0);
+      assert.equal(calls().at(-1).args[4], join(rootHome, ".local/bin/openclaw"));
     });
 
     if (track === "candidate") {
       await t.test("a POSIX shell passes remote home-relative and absolute executables as one argument", t => {
         const { home, invoke, calls } = fixture(t, track);
         const id = 'session "one"';
-        for (const cli of ["~/Operator's Tools/openclaw", "/opt/Operator's Tools/openclaw"]) {
+        const rootHome = run("/bin/sh", ["-c", "printf '%s' ~root"]).stdout;
+        for (const cli of ["~/Operator's Tools/openclaw", "/opt/Operator's Tools/openclaw",
+          "~root/Tools [stable]/openclaw", "~invalid account/Tools [stable]/openclaw"]) {
           const result = invoke(["archive", key, id, "--via", "ssh"], { ok: true },
             { OPENCLAW_HANDOFF_REMOTE_CLI: cli, FIXTURE_PARSE_SSH: "1" });
           assert.deepEqual(result, { status: 0, stdout: "archived\n", stderr: "" });
           const [ssh, sudo] = calls().slice(-2);
           assert.deepEqual(JSON.parse(ssh.input), { key, expectedSessionId: id, archived: true });
-          assert.deepEqual(sudo.args, ["-n", "-u", "openclaw", "-H", cli.replace(/^~/, home), "gateway",
+          const expected = cli.replace(/^~\//, home + "/").replace(/^~root\//, rootHome + "/");
+          assert.deepEqual(sudo.args, ["-n", "-u", "openclaw", "-H", expected, "gateway",
             "call", "sessions.patch", "--json", "--timeout", "120000", "--params", ssh.input]);
         }
       });
