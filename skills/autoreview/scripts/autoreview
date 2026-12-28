@@ -5906,6 +5906,10 @@ def toml_inline_string_table(values: dict[str, str]) -> str:
     return "{" + entries + "}"
 
 
+def codex_untrusted_project_flag(repo: Path) -> str:
+    return f'projects={{{toml_string(str(repo.resolve()))}={{trust_level="untrusted"}}}}'
+
+
 def codex_config_isolation_flags(repo: Path, runtime_root: Path) -> list[str]:
     tool_env = toml_inline_string_table(codex_tool_git_env())
     filesystem = {":minimal": "read", ":workspace_roots": "read"}
@@ -5939,7 +5943,7 @@ def codex_config_isolation_flags(repo: Path, runtime_root: Path) -> list[str]:
         "skills.config=[]",
         "-c",
         # CLI keys split on dots without unquoting; keep literal paths in the value.
-        f'projects={{{toml_string(str(repo.resolve()))}={{trust_level="untrusted"}}}}',
+        codex_untrusted_project_flag(repo),
         "-c",
         'shell_environment_policy.inherit="core"',
         "-c",
@@ -6194,7 +6198,7 @@ def codex_system_auth_policy() -> CodexSystemAuthPolicy | None:
         (codex_system_config_path(), False),
         (legacy_path, True),
     ]
-    configs: list[tuple[dict[str, Any], bool]] = []
+    configs: list[tuple[dict[str, Any], bool, bool]] = []
     for path, managed in paths:
         if path is None:
             continue
@@ -6212,7 +6216,7 @@ def codex_system_auth_policy() -> CodexSystemAuthPolicy | None:
             return None
         if not isinstance(config, dict):
             return None
-        configs.append((config, managed))
+        configs.append((config, managed, False))
     try:
         macos_managed_config, macos_managed_requirements = (
             codex_macos_managed_layers()
@@ -6220,7 +6224,7 @@ def codex_system_auth_policy() -> CodexSystemAuthPolicy | None:
     except (OSError, ValueError, UnicodeError):
         return None
     if macos_managed_config is not None:
-        configs.append((macos_managed_config, True))
+        configs.append((macos_managed_config, True, False))
     requirements_path = codex_system_requirements_path()
     if requirements_path is None:
         return None
@@ -6239,9 +6243,9 @@ def codex_system_auth_policy() -> CodexSystemAuthPolicy | None:
             return None
         if not isinstance(requirements, dict):
             return None
-        configs.append((requirements, True))
+        configs.append((requirements, True, True))
     if macos_managed_requirements is not None:
-        configs.append((macos_managed_requirements, True))
+        configs.append((macos_managed_requirements, True, True))
     encrypted_keyring = os.name == "nt"
     provider_may_own_auth = False
     managed_credential_store: str | None = None
@@ -6250,14 +6254,18 @@ def codex_system_auth_policy() -> CodexSystemAuthPolicy | None:
     managed_forced_login_method: str | None = None
     default_forced_login_method: str | None = None
     nonfile_credential_store = False
-    for config, managed in configs:
+    for config, managed, requirements in configs:
         features = config.get("features")
         configured_keyring = (
             features.get("secret_auth_storage") if isinstance(features, dict) else None
         )
-        if configured_keyring is not None and not isinstance(configured_keyring, bool):
+        if (
+            not requirements
+            and configured_keyring is not None
+            and not isinstance(configured_keyring, bool)
+        ):
             return None
-        if isinstance(configured_keyring, bool):
+        if not requirements and isinstance(configured_keyring, bool):
             encrypted_keyring = configured_keyring
         configured_provider = config.get("model_provider")
         if configured_provider is not None and not isinstance(configured_provider, str):
@@ -6286,7 +6294,9 @@ def codex_system_auth_policy() -> CodexSystemAuthPolicy | None:
                 return None
             api_login_allowed = "api" in allowed_login_methods
             chatgpt_login_allowed = "chatgpt" in allowed_login_methods
-        forced_login_method = config.get("forced_login_method")
+        forced_login_method = (
+            None if requirements else config.get("forced_login_method")
+        )
         if forced_login_method is not None:
             if (
                 not isinstance(forced_login_method, str)
@@ -6297,9 +6307,10 @@ def codex_system_auth_policy() -> CodexSystemAuthPolicy | None:
                 managed_forced_login_method = forced_login_method
             else:
                 default_forced_login_method = forced_login_method
-        provider_may_own_auth = provider_may_own_auth or any(
-            key in config for key in ("profile", "profiles")
-        )
+        if not requirements:
+            provider_may_own_auth = provider_may_own_auth or any(
+                key in config for key in ("profile", "profiles")
+            )
     return CodexSystemAuthPolicy(
         encrypted_keyring,
         provider_may_own_auth,
@@ -7560,6 +7571,8 @@ def codex_subscription_login_missing(
         codex_bin,
         *auth_flags,
         "-c",
+        codex_untrusted_project_flag(cwd),
+        "-c",
         'cli_auth_credentials_store="file"',
         "-c",
         backend_flag,
@@ -7593,21 +7606,12 @@ def codex_environment_auth_present(
     if system_policy is None or system_policy.provider_may_own_auth:
         return True
     has_codex_api_key = bool(env.get("CODEX_API_KEY", "").strip())
-    forced_login_method: str | None = None
-    for index, flag in enumerate(auth_flags[:-1]):
-        if flag != "-c":
-            continue
-        key, separator, value = auth_flags[index + 1].partition("=")
-        if separator and key.strip() == "forced_login_method":
-            forced_login_method = value.strip().strip('"\'')
-    if forced_login_method is not None:
-        effective_api_login, compatible_policy = codex_effective_api_login_allowed(
-            system_policy, auth_flags,
-        )
-        if not compatible_policy:
-            return True
-        return effective_api_login is True and has_codex_api_key
-    return has_codex_api_key and system_policy.api_login_allowed is not False
+    effective_api_login, compatible_policy = codex_effective_api_login_allowed(
+        system_policy, auth_flags,
+    )
+    if not compatible_policy:
+        return True
+    return effective_api_login is not False and has_codex_api_key
 
 
 def _bound_codex_display_tail(
@@ -7911,7 +7915,7 @@ def run_codex(args: argparse.Namespace, repo: Path, prompt: str) -> str:
                         (file_auth_source is None and not file_auth_path_present)
                         or probe_auth_staged
                     ) and codex_subscription_login_missing(
-                        repo, codex_bin, temp_root, env=subscription_env,
+                        repo, codex_bin, review_root, env=subscription_env,
                         auth_flags=login_auth_flags,
                     )
                 ):

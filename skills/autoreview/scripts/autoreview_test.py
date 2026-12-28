@@ -2921,6 +2921,8 @@ class AutoreviewAuthFallbackTests(unittest.TestCase):
                 self.assertEqual(probe.call_args.args, ([
                     "/codex",
                     "-c",
+                    AUTOREVIEW.codex_untrusted_project_flag(self.root),
+                    "-c",
                     'cli_auth_credentials_store="file"',
                     "-c",
                     AUTOREVIEW.codex_reviewer_keyring_backend_flag(),
@@ -3292,7 +3294,22 @@ class AutoreviewAuthFallbackTests(unittest.TestCase):
                 "forced_login_method = []\n",
                 encoding="utf-8",
             )
-            self.assertIsNone(AUTOREVIEW.codex_system_auth_policy())
+            self.assertEqual(
+                AUTOREVIEW.codex_system_auth_policy(),
+                AUTOREVIEW.CodexSystemAuthPolicy(False, True),
+            )
+            system_requirements.write_text(
+                'allowed_login_methods = ["api", "chatgpt"]\n'
+                'forced_login_method = "chatgpt"\n',
+                encoding="utf-8",
+            )
+            self.assertEqual(
+                AUTOREVIEW.codex_system_auth_policy(),
+                AUTOREVIEW.CodexSystemAuthPolicy(
+                    False, True, api_login_allowed=True,
+                    chatgpt_login_allowed=True,
+                ),
+            )
             system_requirements.unlink()
             mdm_config.return_value = ({
                 "model_provider": "openai",
@@ -3319,6 +3336,17 @@ class AutoreviewAuthFallbackTests(unittest.TestCase):
             )
             self.assertEqual(AUTOREVIEW.codex_file_auth_source(self.repo), source_auth)
             system_requirements.unlink()
+            mdm_config.return_value = (None, {
+                "allowed_login_methods": ["api", "chatgpt"],
+                "forced_login_method": "chatgpt",
+            })
+            self.assertEqual(
+                AUTOREVIEW.codex_system_auth_policy(),
+                AUTOREVIEW.CodexSystemAuthPolicy(
+                    False, True, api_login_allowed=True,
+                    chatgpt_login_allowed=True,
+                ),
+            )
             mdm_config.return_value = (None, None)
             system_config.write_text("invalid TOML [", encoding="utf-8")
             self.assertIsNone(AUTOREVIEW.codex_system_auth_policy())
@@ -3817,6 +3845,17 @@ class AutoreviewAuthFallbackTests(unittest.TestCase):
                 env={"CODEX_API_KEY": "synthetic-credential"},
                 auth_flags=["-c", 'forced_login_method="chatgpt"'],
             ))
+        system_chatgpt_default = AUTOREVIEW.CodexSystemAuthPolicy(
+            False, False, default_forced_login_method="chatgpt",
+        )
+        with mock.patch.object(
+            AUTOREVIEW, "codex_system_auth_policy",
+            return_value=system_chatgpt_default,
+        ):
+            self.assertFalse(AUTOREVIEW.codex_environment_auth_present(
+                self.repo,
+                env={"CODEX_API_KEY": "synthetic-credential"},
+            ))
 
     def test_codex_unknown_policy_preserves_native_route(self) -> None:
         with mock.patch.object(
@@ -4163,6 +4202,8 @@ class AutoreviewAuthFallbackTests(unittest.TestCase):
             self.assertEqual(probe.call_count, expected_probe_calls)
             if probe.call_count:
                 self.assertEqual(probe.call_args.args[0], self.repo)
+                if commands:
+                    self.assertEqual(probe.call_args.args[2], temporary_paths[0])
             if no_fallback:
                 discover.assert_not_called()
         self.assertEqual(bool(temporary_paths), bool(commands))
