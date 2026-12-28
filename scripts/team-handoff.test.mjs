@@ -330,7 +330,7 @@ for (const track of tracks) {
         { encoding: "CP1252", base: "en_US", bytes: "80", text: "\u20ac", bad: "81" },
       );
       for (const sample of cases) await t.test(sample.encoding, t => {
-        const { root, work, launcher, invoke, calls } = fixture(t, track);
+        const { root, work, bin, launcher, invoke, calls } = fixture(t, track);
         const spelling = sample.encoding.replaceAll("-", "-?");
         const locale = installedLocale(root, { ...sample, suffix: new RegExp("\\." + spelling + "$", "i"),
           charmap: new RegExp("^" + spelling + "$", "i") });
@@ -368,6 +368,14 @@ for (const track of tracks) {
             writeFileSync(map, original);
           }
         }
+        if (sample.encoding === "GB18030") {
+          unlinkSync(join(bin, "locale"));
+          writeFileSync(path, Buffer.from("41" + sample.bytes + "0d0a42", "hex"));
+          const recovered = invoke(args, accepted, env, bashArgs);
+          assert.equal(recovered.status, 0, recovered.stderr);
+          assert.equal(calls().length, 2);
+          assert.deepEqual(calls()[1].args, command);
+        }
       });
       await t.test("an installed charmap without a released text codec refuses ASCII", t => {
         const { root, work, bin, invoke, calls } = fixture(t, track);
@@ -377,6 +385,9 @@ for (const track of tracks) {
         writeFileSync(join(work, "handoff notes.md"), "handoff");
         const args = ["create", "--label", "ordinary", "--message-file", "handoff notes.md"];
         const env = { ...locale, PYTHONUTF8: "0" };
+        assert.equal(invoke(args, accepted, env).status, 1);
+        assert.equal(calls().length, 0);
+        unlinkSync(join(bin, "locale"));
         assert.equal(invoke(args, accepted, env).status, 1);
         assert.equal(calls().length, 0);
         unlinkSync(join(bin, "iconv"));
@@ -576,6 +587,36 @@ for (const track of tracks) {
       assert.deepEqual(calls(), []);
     });
 
+    await t.test("uses the actual installed locale on a restricted PATH", t => {
+      const { root, work, bin, invoke, calls } = fixture(t, track);
+      const locale = installedLocale(root, latin1);
+      if (!locale) return t.skip("no available or buildable Latin-1 locale");
+      unlinkSync(join(bin, "locale"));
+      const args = ["create", "--label", "Review", "--message-file", "handoff notes.md"];
+      const path = join(work, "handoff notes.md");
+      const invalid = { LC_ALL: "zz_ZZ.missing", PYTHONCOERCECLOCALE: "0" };
+      for (const [settings, mode, bytes, message] of [
+        [locale, "0", "636166e9", "café"], [locale, "1", "636166c3a9", "café"],
+        [locale, "1", "636166e9", undefined], [invalid, "0", "5265616479", "Ready"],
+        [invalid, "0", "e9", undefined], [invalid, "1", "636166c3a9", "café"],
+      ]) {
+        writeFileSync(path, Buffer.from(bytes, "hex"));
+        const before = calls().length;
+        const result = invoke(args, accepted, { ...settings, PYTHONUTF8: mode });
+        if (message === undefined) {
+          assert.equal(result.status, 1);
+          assert.equal(calls().length, before);
+        } else {
+          assert.equal(result.status, 0, result.stderr);
+          assert.equal(calls().length, before + 1);
+          const command = calls().at(-1).args;
+          assert.deepEqual(command.slice(0, 3), ["gateway", "call", "sessions.create"]);
+          assert.deepEqual(JSON.parse(command.at(-1)), { agentId: "main", label: "Review", message,
+            projectId: "from-env", worktree: true, worktreeBaseRef: "origin/main" });
+        }
+      }
+    });
+
     await t.test("reads ordinary UTF-8 text on a minimal PATH", t => {
       const { bin, work, invoke, calls } = fixture(t, track);
       unlinkSync(join(bin, "locale"));
@@ -601,11 +642,6 @@ for (const track of tracks) {
         assert.equal(created.status, 0, created.stderr);
         assert.equal(calls().length, before + 1);
         assert.equal(JSON.parse(calls().at(-1).args.at(-1)).message, "café");
-      }
-      if (track === "candidate") {
-        const unknown = invoke(args, {}, { LANG: "en_US.ISO-8859-1", LC_ALL: undefined });
-        assert.equal(unknown.status, 1);
-        assert.match(unknown.stderr, /Cannot determine the message encoding/);
       }
       assert.equal(calls().length, modes.length);
     });

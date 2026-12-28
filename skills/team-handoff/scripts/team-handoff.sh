@@ -90,19 +90,21 @@ remote_cli_word() {
 message_charset() {
   local setting="${LC_ALL:-${LC_CTYPE:-${LANG:-C}}}" info charset candidate
   case "${PYTHONUTF8:-}:$setting" in 1:*|:C|:POSIX) printf 'UTF-8'; return ;; esac
-  if info="$(locale charmap 2>&1)"; then
+  local -a locale_command=(locale)
+  if ! command -v locale >/dev/null 2>&1; then locale_command=(command -p locale); fi
+  if info="$("${locale_command[@]}" charmap 2>&1)"; then
     charset="${info##*$'\n'}"
     case "$charset" in
       ASCII|US-ASCII|ANSI_X3.4-1968)
         # glibc warns on fallback. macOS silently reports the effective LC_CTYPE.
-        if [[ "$info" != "$charset" || "$(locale 2>/dev/null)" == *'LC_CTYPE="C"'* ]]; then setting=C; fi
+        if [[ "$info" != "$charset" || "$("${locale_command[@]}" 2>/dev/null)" == *'LC_CTYPE="C"'* ]]; then setting=C; fi
         charset=US-ASCII ;;
     esac
   elif [[ "$setting" = C || "$setting" = POSIX ]]; then
     charset=US-ASCII
   else
     case ".${setting%%@*}" in *.[Uu][Tt][Ff]-8|*.[Uu][Tt][Ff]8) printf 'UTF-8'; return ;; esac
-    echo "Cannot determine the message encoding. Install locale or use PYTHONUTF8=1." >&2
+    echo "Cannot determine the message encoding. Install locale, or save the file as UTF-8 and set PYTHONUTF8=1." >&2
     return 1
   fi
   case "${PYTHONUTF8:-}:$setting" in :C|:POSIX) printf 'UTF-8'; return ;; esac
