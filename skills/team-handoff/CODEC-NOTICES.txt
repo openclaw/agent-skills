@@ -1,3 +1,55 @@
+Team Handoff locale-selected file codecs
+
+The checked-in file-codecs.bin and file-codecs.json describe the byte
+grammars and decode tables for the stock locale inventories on macOS,
+Ubuntu and Debian. The installed reader handles ASCII and UTF-8 directly.
+Big5 and Big5-HKSCS use the separately verified indexes described below.
+The file decoder preserves native command argument handling.
+
+Reproduce both generated files from the repository:
+  node scripts/generate-team-handoff-codecs.mjs SOURCE_DIRECTORY --check
+
+scripts/team-handoff-codec-sources.json pins each input URL, local path and
+SHA-256 digest. Put each unmodified input at its manifest path in
+SOURCE_DIRECTORY. Omit --check to regenerate. No downloads or Python
+interpreter are needed by this generator or the installed decoder.
+
+IBM and Unicode character mapping data
+  ICU data, commit 6eac2f4d349d9f4a0825103bb41845d8e5ab7add:
+  charset/data/xml/gb-18030-2000.xml, version 3 (2001)
+  charset/data/ucm/glibc-EUC_CN-2.3.3.ucm
+  Copyright (C) 2001-2005, International Business Machines Corporation
+  and others. All Rights Reserved.
+  https://github.com/unicode-org/icu-data/tree/6eac2f4d349d9f4a0825103bb41845d8e5ab7add/charset/data
+
+  CP936.TXT and CP949.TXT, Microsoft tables distributed by Unicode
+  https://www.unicode.org/Public/MAPPINGS/VENDORS/MICSFT/WINDOWS/
+  JIS0208.TXT and JIS0212.TXT, © 2015 Unicode®, Inc.
+  https://www.unicode.org/Public/MAPPINGS/OBSOLETE/EASTASIA/JIS/
+  https://www.unicode.org/copyright.html
+
+The generator packs the two-byte grids and shared subsets, coalesces
+contiguous GB18030 four-byte assignments, and shares the JIS 0208 plane
+between EUC-JP and Shift-JIS. The original ICU and Unicode License v3
+notices follow below.
+
+CPython v3.14.8, commit 8e6e75d9102e39bed2a2b279203a396741180f12:
+  Modules/cjkcodecs/_codecs_jp.c and _codecs_kr.c, Hye-Shik Chang
+  Lib/encodings/* (single-byte tables, names and aliases)
+  Doc/library/codecs.rst (documented text codec names)
+  https://github.com/python/cpython/tree/8e6e75d9102e39bed2a2b279203a396741180f12
+
+These sources supply the Korean composition alphabet order, the released
+JIS reverse solidus, single-byte decode tables and registered names. The
+generator packs high-byte entries and records reserved byte prefixes.
+The migration does not redistribute text tables for unqualified custom
+encodings. Only their public codec names are recognized.
+
+charmap.py and ptcp154.py: Written by Marc-Andre Lemburg.
+(c) Copyright CNRI, All Rights Reserved. NO WARRANTY.
+ptcp154.py: (c) Copyright 2000 Guido van Rossum.
+The full CPython license and copyright notices follow below.
+
 Team Handoff Big5 and Big5-HKSCS file-decoding indexes
 
 scripts/big5-index.bin is a derived mapping for Big5 message files. It contains

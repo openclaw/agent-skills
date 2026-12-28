@@ -5,7 +5,7 @@ import {
 import { isAscii } from "node:buffer";
 import { execFileSync } from "node:child_process";
 import { dirname } from "node:path";
-import { decodeBig5, big5FileEncoding } from "./big5.mjs";
+import { decodeMessageFile } from "./file-codec.mjs";
 
 function json(value, indent = 0) {
   let text = JSON.stringify(value ?? null, null, indent);
@@ -116,9 +116,7 @@ function fields(fd, charset, flags) {
 function readMessage(path, charset) {
   const bytes = readFileSync(3);
   const recovery = "Choose the file's encoding or save the file as UTF-8 and run with PYTHONUTF8=1.";
-  const encoding = big5FileEncoding(charset);
-  if (!encoding) return decode(bytes, charset, path, recovery);
-  const text = decodeBig5(bytes, encoding);
+  const text = decodeMessageFile(bytes, charset, () => decode(bytes, charset, path, recovery));
   if (text === undefined) throw new Error("Cannot read " + path + " in " + charset + ". " + recovery);
   return text;
 }

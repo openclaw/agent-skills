@@ -230,7 +230,7 @@ def main(argv: list[str] | None = None) -> int:
          "skills/beam/scripts/beam.test.mjs",
          "skills/beam/scripts/beam-native.test.mjs",
          "skills/beam/scripts/beam-native.e2e.test.mjs",
-         "scripts/team-handoff.test.mjs",
+         "scripts/team-handoff.test.mjs", "scripts/team-handoff-codecs.test.mjs",
          "skills/session-viewer/scripts/session-viewer.test.ts"],
     ]
     if args.group not in ("all", "core"):

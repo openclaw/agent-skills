@@ -10,7 +10,7 @@ import { basename, dirname, join, relative } from "node:path";
 import test from "node:test";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
-import { decodeBig5, big5FileEncoding } from "../skills/team-handoff/scripts/big5.mjs";
+import { decodeBig5 } from "../skills/team-handoff/scripts/big5.mjs";
 
 const installer = fileURLToPath(new URL("./install-skills.cjs", import.meta.url));
 const reference = process.env.TEAM_HANDOFF_TEST_REFERENCE;
@@ -172,12 +172,6 @@ for (const [codec, expected] of [
   });
 }
 
-test("Big5 file codec aliases follow the released Python names", () => {
-  for (const name of ["Big5", "BIG5", "big5_tw", "csbig5", "x-mac-trad-chinese"]) assert.equal(big5FileEncoding(name), "big5");
-  for (const name of ["Big5HKSCS", "BIG5-HKSCS", "csbig5hkscs", "big5_hkscs", "hkscs"]) assert.equal(big5FileEncoding(name), "big5hkscs");
-  for (const name of ["CP950", "BIG-5"]) assert.equal(big5FileEncoding(name), undefined);
-});
-
 const create = ["create", "--label", "Tést / Fix!", "--message-file", "handoff notes.md"];
 const accepted = { ok: true, key, runId: "run-1", status: "running" };
 const utf8Locale = process.platform === "darwin" ? "en_US.UTF-8" : "C.UTF-8";
@@ -319,6 +313,76 @@ for (const track of tracks) {
       });
     }
 
+    await t.test("locale-selected message files keep released text and reject invalid bytes", async t => {
+      const cases = [
+        { encoding: "GB18030", base: "zh_CN", bytes: "8135f437a8bc90309032", text: "\u1e3f\ue7c7\u{10098}", bad: "8135f4", argv: ["8135f437", "\ue7c7"] },
+        { encoding: "EUC-KR", base: "ko_KR", bytes: "a4d4a4a8a4c7a4b1", text: "\ub620", bad: "a4d4a4", argv: ["a4d4a4a8a4c7a4b1", "\u3164\u3138\u3157\u3141"] },
+        { encoding: "EUC-JP", base: "ja_JP", bytes: "8fa2b7a1bd", text: "~\u2015", bad: "8e21" },
+        { encoding: "GBK", base: "zh_CN", bytes: "8140", text: "\u4e02", bad: "80" },
+        { encoding: "GB2312", base: "zh_CN", bytes: "a3b1", text: "\uff11", bad: "a121" },
+      ];
+      if (process.platform === "darwin") cases.push(
+        { encoding: "SJIS", base: "ja_JP", bytes: "5c", text: "\\", bad: "81" },
+        { encoding: "CP949", base: "ko_KR", bytes: "b0a1", text: "\uac00", bad: "a2e8" },
+      );
+      if (process.platform === "linux") cases.push(
+        { encoding: "TIS-620", base: "th_TH", bytes: "80a1", text: "\u0080\u0e01", bad: "a0" },
+        // The stock Linux catalogs do not select CP1252, but localedef does.
+        { encoding: "CP1252", base: "en_US", bytes: "80", text: "\u20ac", bad: "81" },
+      );
+      for (const sample of cases) await t.test(sample.encoding, t => {
+        const { root, work, launcher, invoke, calls } = fixture(t, track);
+        const spelling = sample.encoding.replaceAll("-", "-?");
+        const locale = installedLocale(root, { ...sample, suffix: new RegExp("\\." + spelling + "$", "i"),
+          charmap: new RegExp("^" + spelling + "$", "i") });
+        if (!locale) return t.skip("locale unavailable on this host");
+        const env = { ...locale, PYTHONUTF8: "0", PYTHONCOERCECLOCALE: "0" };
+        const args = ["create", "--label", "ordinary", "--message-file", "handoff notes.md"];
+        const nativeArg = process.platform === "linux" && sample.argv;
+        const bashArgs = nativeArg ? ["-c", 'label=$(printf "$2"); exec /bin/bash "$1" create --label "$label" --message-file "handoff notes.md"',
+          "file-codec", launcher, "label-" + nativeArg[0].match(/../g).map(hex => "\\x" + hex).join("")] : [launcher, ...args];
+        const path = join(work, "handoff notes.md");
+        writeFileSync(path, Buffer.from("41" + sample.bytes + "0d0a42", "hex"));
+        const result = invoke(args, accepted, env, bashArgs);
+        assert.equal(result.status, 0, result.stderr);
+        assert.equal(calls().length, 1);
+        const command = calls()[0].args;
+        assert.deepEqual(command.slice(0, 3), ["gateway", "call", "sessions.create"]);
+        const params = JSON.parse(command.at(-1));
+        assert.equal(params.message, "A" + sample.text + "\nB");
+        assert.equal(params.label, nativeArg ? "label-" + nativeArg[1] : "ordinary");
+        writeFileSync(path, Buffer.from(sample.bad, "hex"));
+        assert.equal(invoke(args, accepted, env, bashArgs).status, 1);
+        assert.equal(calls().length, 1);
+        if (track === "candidate" && sample.encoding === "GB18030") {
+          writeFileSync(path, Buffer.from(sample.bytes, "hex"));
+          for (const filename of ["file-codecs.json", "file-codecs.bin"]) {
+            const map = join(dirname(launcher), filename);
+            const original = readFileSync(map);
+            const damaged = Buffer.from(original);
+            damaged[0] ^= 1;
+            writeFileSync(map, damaged);
+            const result = invoke(args, accepted, env, bashArgs);
+            assert.equal(result.status, 1);
+            assert.match(result.stderr, /Invalid file codec data.*Reinstall/);
+            assert.equal(calls().length, 1);
+            writeFileSync(map, original);
+          }
+        }
+      });
+      await t.test("an installed charmap without a released text codec refuses ASCII", t => {
+        const { root, work, invoke, calls } = fixture(t, track);
+        const locale = installedLocale(root, { suffix: /\.armscii-?8$/i, charmap: /^armscii-?8$/i,
+          base: "hy_AM", encoding: "ARMSCII-8" });
+        if (!locale) return t.skip("locale unavailable on this host");
+        writeFileSync(join(work, "handoff notes.md"), "handoff");
+        const result = invoke(["create", "--label", "ordinary", "--message-file", "handoff notes.md"], accepted,
+          { ...locale, PYTHONUTF8: "0" });
+        assert.equal(result.status, 1);
+        assert.equal(calls().length, 0);
+      });
+    });
+
     await t.test("reads HKSCS-2004 message files including decomposed and supplementary characters", t => {
       const { root, work, invoke, calls } = fixture(t, track);
       const locale = installedLocale(root, hkscs);
@@ -377,7 +441,7 @@ for (const track of tracks) {
     });
 
     await t.test("reads a message using a genuine Latin-1 locale", t => {
-      const { root, work, bin, launcher, invoke } = fixture(t, track);
+      const { root, work, bin, launcher, invoke, calls } = fixture(t, track);
       const locale = installedLocale(root, latin1);
       if (!locale) return t.skip("no available or buildable Latin-1 locale");
       writeFileSync(join(work, "handoff notes.md"), Buffer.from("caf\u00e9\r\n\u0080", "latin1"));
@@ -414,7 +478,7 @@ for (const track of tracks) {
       for (const unavailable of ["missing", "not executable"]) {
         if (unavailable === "not executable") writeFileSync(converter, "", { mode: 0o600 });
         const preview = invoke([...create, "--dry-run"], {}, { ...locale, PYTHONUTF8: "0" });
-        if (track === "released") {
+        if (track === "released" || process.platform === "darwin") {
           assert.equal(preview.status, 0, preview.stderr);
           assert.equal(JSON.parse(preview.stdout).message, "café" + ellipsis);
         } else {
@@ -422,6 +486,7 @@ for (const track of tracks) {
           assert.match(preview.stderr, /iconv.*executable.*PATH/);
           assert.doesNotMatch(preview.stderr, /Re-enter/);
         }
+        assert.equal(calls().length, 0);
       }
     });
 
@@ -451,7 +516,7 @@ for (const track of tracks) {
         const preview = invoke([], {}, { LC_ALL: "C.UTF-8", PYTHONUTF8: "1" }, ["-c",
           "label=$(printf 'caf\\351'); exec /bin/bash \"$1\" create --label \"$label\" --message-file 'handoff notes.md' --dry-run",
           "invalid-label", launcher]);
-        if (track === "released") {
+        if (track === "released" || process.platform === "darwin") {
           assert.equal(preview.status, 0, preview.stderr);
           assert.equal(JSON.parse(preview.stdout).label, "caf\udce9");
         } else {

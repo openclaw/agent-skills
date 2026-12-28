@@ -17,11 +17,6 @@ function loadIndex(name) {
   return bytes;
 }
 
-export function big5FileEncoding(name) {
-  if (/^(?:big5|csbig5|big5[-_]tw|x[-_]mac[-_]trad[-_]chinese)$/i.test(name)) return "big5";
-  if (/^(?:big5[-_]?hkscs|csbig5hkscs|hkscs)$/i.test(name)) return "big5hkscs";
-}
-
 export function pointer(pair) {
   const trail = pair & 255;
   let column;
