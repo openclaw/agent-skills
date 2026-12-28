@@ -73,27 +73,24 @@ function prefix(text, length) {
   return prefix;
 }
 
-function readMessage(path) {
-  const bytes = readFileSync(path);
-  const locale = process.env.LC_ALL || process.env.LC_CTYPE || process.env.LANG || "C";
-  const utf8 = process.env.PYTHONUTF8 === "1" ||
-    (process.env.PYTHONUTF8 !== "0" && (locale === "C" || locale === "POSIX"));
-  let charset = "UTF-8";
+function decode(bytes, charset, source) {
   try {
-    if (!utf8) {
-      charset = execFileSync("locale", ["charmap"], { encoding: "ascii", stdio: ["ignore", "pipe", "pipe"] }).trim();
-    }
     const decoded = /^utf-?8$/i.test(charset) ? bytes : execFileSync("iconv", ["-f", charset, "-t", "UTF-8"], {
       input: bytes, stdio: ["pipe", "pipe", "pipe"], maxBuffer: Math.max(1024 * 1024, 4 * bytes.length + 16),
     });
-    return new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(decoded).replace(/\r\n?/g, "\n");
+    return new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(decoded);
   } catch {
-    throw new Error("Cannot read " + path + " in " + charset + ". Check the local locale and iconv tools or save the file as UTF-8 and run with PYTHONUTF8=1.");
+    throw new Error("Cannot read " + source + " in " + charset + ". Check the local locale and iconv tools or save the file as UTF-8 and run with PYTHONUTF8=1.");
   }
 }
 
-function createParams([agentId, projectId, label, name, base, path, dry]) {
-  const message = readMessage(path);
+function fields(fd, charset) {
+  return decode(readFileSync(fd), process.platform === "darwin" ? "UTF-8" : charset, "handoff arguments").split("\0");
+}
+
+function createParams([dry, charset]) {
+  const [agentId, projectId, label, name, base, path] = fields(0, charset);
+  const message = decode(readFileSync(3), charset, path).replace(/\r\n?/g, "\n");
   const params = { agentId, label, message, projectId, worktree: true, worktreeBaseRef: base };
   if (name) params.worktreeName = name;
   if (dry === "1") params.message = prefix(message, 80) + "…";
@@ -104,7 +101,7 @@ function present(value) {
   return Boolean(value) && (typeof value !== "object" || Object.keys(value).length > 0);
 }
 
-function created(raw, [agent, label, url, via]) {
+function created(raw, [url, via, charset]) {
   let result;
   try {
     result = JSON.parse(raw);
@@ -117,6 +114,7 @@ function created(raw, [agent, label, url, via]) {
     return 1;
   }
   if (url) {
+    const [agent, label] = fields(3, charset);
     const suffix = result.key.split(":").at(-1).replaceAll("-", "");
     const slug = label.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "");
     console.log("url: " + url.replace(/\/+$/, "") + "/chat/" + agent + "/" + slug + "-" + suffix);

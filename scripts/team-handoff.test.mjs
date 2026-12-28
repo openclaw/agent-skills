@@ -91,8 +91,8 @@ function fixture(t, track, mode = "copy") {
     "OPENCLAW_HANDOFF_CLI=" + cli,
   ].join("\n"));
   writeFileSync(join(work, "handoff notes.md"), message);
-  function invoke(args, response = {}, extra = {}) {
-    return run("/bin/bash", [launcher, ...args], {
+  function invoke(args, response = {}, extra = {}, bashArgs = [launcher, ...args]) {
+    return run("/bin/bash", bashArgs, {
       cwd: work, env: {
         HOME: home, PATH: bin, LC_ALL: "C", OPENCLAW_HANDOFF_ENV: envFile,
         OPENCLAW_HANDOFF_PROJECT: "from-env", OPENCLAW_HANDOFF_SSH_HOST: "fixture.invalid",
@@ -105,19 +105,25 @@ function fixture(t, track, mode = "copy") {
   function calls() {
     return existsSync(record) ? readFileSync(record, "utf8").trimEnd().split("\n").map(line => JSON.parse(line)) : [];
   }
-  return { root, home, bin, work, binary: realpathSync(binary), profile, config, invoke, calls };
+  return { root, home, bin, work, launcher, binary: realpathSync(binary), profile, config, invoke, calls };
 }
 
 function latin1Locale(root) {
   const locales = run("/usr/bin/locale", ["-a"]).stdout.split(/\s+/);
-  const installed = locales.find(name => /iso-?8859-1$/i.test(name));
-  if (installed) return { LC_ALL: installed };
-  if (!existsSync("/usr/share/i18n/locales/en_US") || !existsSync("/usr/bin/localedef")) return;
-  const directory = join(root, "locales");
-  mkdirSync(directory);
-  const built = run("/usr/bin/localedef", ["-i", "en_US", "-f", "ISO-8859-1", join(directory, "en_US.latin1")]);
-  assert.equal(built.status, 0, built.stderr);
-  return { LOCPATH: directory, LC_ALL: "en_US.latin1" };
+  const installed = locales.find(name => /\.(?:iso-?8859-?1|latin1)$/i.test(name));
+  let locale = { LC_ALL: installed };
+  if (!installed) {
+    if (!existsSync("/usr/share/i18n/locales/en_US") || !existsSync("/usr/bin/localedef")) return;
+    const directory = join(root, "locales");
+    mkdirSync(directory);
+    const name = "en_US.ISO-8859-1";
+    const built = run("/usr/bin/localedef", ["-i", "en_US", "-f", "ISO-8859-1", join(directory, name)]);
+    assert.equal(built.status, 0, built.stderr);
+    locale = { LOCPATH: directory, LC_ALL: name };
+  }
+  const probe = run("/usr/bin/locale", ["charmap"], { env: locale });
+  assert.match(probe.stdout.trim(), /^ISO-?8859-?1$/i, probe.stderr);
+  return locale;
 }
 
 const create = ["create", "--label", "Tést / Fix!", "--message-file", "handoff notes.md"];
@@ -229,17 +235,45 @@ for (const track of tracks) {
     });
 
     await t.test("reads a message using a genuine Latin-1 locale", t => {
-      const { root, work, invoke } = fixture(t, track);
+      const { root, work, launcher, invoke } = fixture(t, track);
       const locale = latin1Locale(root);
       if (!locale) return t.skip("no available or buildable Latin-1 locale");
       writeFileSync(join(work, "handoff notes.md"), Buffer.from("caf\u00e9\r\n\u0080", "latin1"));
       const result = invoke([...create, "--dry-run"], {}, { ...locale, PYTHONUTF8: "0" });
       assert.equal(result.status, 0, result.stderr);
-      assert.equal(JSON.parse(result.stdout).message, "caf\u00e9\n\u0080…");
+      const ellipsis = track === "released" && process.platform === "linux" ? "â\u0080¦" : "…";
+      assert.equal(JSON.parse(result.stdout).message, "caf\u00e9\n\u0080" + ellipsis);
       if (track === "candidate") {
         const automatic = invoke([...create, "--dry-run"], {}, locale);
         assert.equal(automatic.status, 0, automatic.stderr);
         assert.equal(JSON.parse(automatic.stdout).message, "caf\u00e9\n\u0080…");
+      }
+      if (process.platform === "linux") {
+        const raw = invoke([], {}, { ...locale, PYTHONUTF8: "0" }, ["-c",
+          "label=$(printf 'caf\\351'); file=\"$label.md\"; printf x > \"$file\"; exec /bin/bash \"$1\" create --label \"$label\" --message-file \"$file\" --dry-run",
+          "raw-arguments", launcher]);
+        assert.equal(raw.status, 0, raw.stderr);
+        assert.equal(JSON.parse(raw.stdout).label, "café");
+        assert.equal(JSON.parse(raw.stdout).message, "x" + ellipsis);
+      }
+    });
+
+    if (process.platform === "linux") {
+      await t.test("uses UTF-8 when the requested locale is unavailable", t => {
+        const { invoke } = fixture(t, track);
+        const result = invoke([...create, "--dry-run"], {}, { LC_ALL: "no_such_LOCALE.UTF-8" });
+        assert.equal(result.status, 0, result.stderr);
+        assert.equal(JSON.parse(result.stdout).message, "first\n" + "🦊".repeat(74) + "…");
+      });
+    }
+
+    await t.test("expands home-relative executable paths in the SSH login shell", t => {
+      const { home, invoke, calls } = fixture(t, track);
+      for (const remote of ["~/.local/bin/openclaw", "$HOME/.local/bin/openclaw", "${HOME}/.local/bin/openclaw"]) {
+        const result = invoke(["probe", "--via", "ssh"], {},
+          { OPENCLAW_HANDOFF_REMOTE_CLI: remote, FIXTURE_PARSE_SSH: "1" });
+        assert.equal(result.status, 0, result.stderr);
+        assert.equal(calls().at(-1).args[4], join(home, ".local/bin/openclaw"));
       }
     });
 

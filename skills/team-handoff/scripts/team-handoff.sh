@@ -72,8 +72,21 @@ remote_word() {
 remote_cli_word() {
   case "$1" in
     "~/"*) printf '"$HOME"/'; remote_word "${1#\~/}" ;;
+    '$HOME/'*) printf '"$HOME"/'; remote_word "${1#\$HOME/}" ;;
+    '${HOME}/'*) printf '"$HOME"/'; remote_word "${1#*\}/}" ;;
     *) remote_word "$1" ;;
   esac
+}
+
+message_charset() {
+  local setting="${LC_ALL:-${LC_CTYPE:-${LANG:-C}}}" info charset
+  case "${PYTHONUTF8:-}:$setting" in 1:*|:C|:POSIX) printf 'UTF-8'; return ;; esac
+  info="$(locale charmap 2>&1)" || { echo "Cannot determine the message encoding. Install locale or use PYTHONUTF8=1." >&2; return 1; }
+  charset="${info##*$'\n'}"
+  if [ "$info" != "$charset" ] && [ "${PYTHONUTF8:-}" != 0 ]; then
+    case "$charset" in ASCII|US-ASCII|ANSI_X3.4-1968) charset=UTF-8 ;; esac
+  fi
+  printf '%s' "$charset"
 }
 
 gateway_call() {
@@ -144,11 +157,13 @@ case "$cmd" in
     [ -n "$label" ] && [ -n "$message_file" ] || { usage; exit 2; }
     [ -n "$project" ] || { echo "no project id: pass --project or set OPENCLAW_HANDOFF_PROJECT" >&2; exit 2; }
     [ -f "$message_file" ] || { echo "no such message file: $message_file" >&2; exit 2; }
-    params="$(node "$handoff_helper" create-params "$agent" "$project" "$label" "$name" "$base" "$message_file" "$dry")"
+    charset="$(message_charset)"
+    params="$(printf '%s\0' "$agent" "$project" "$label" "$name" "$base" "$message_file" |
+      node "$handoff_helper" create-params "$dry" "$charset" 3< "$message_file")"
     if [ "$dry" = 1 ]; then printf '%s\n' "$params"; exit 0; fi
     [ "$via" = ssh ] || require_url
     out="$(gateway_call "$via" sessions.create "$params")" || { printf '%s\n' "$out" >&2; exit 1; }
-    printf '%s' "$out" | node "$handoff_helper" created "$agent" "$label" "$URL" "$via"
+    printf '%s' "$out" | node "$handoff_helper" created "$URL" "$via" "$charset" 3< <(printf '%s\0' "$agent" "$label")
     ;;
   status)
     key="${positional[0]:-}"; [ -n "$key" ] || { usage; exit 2; }
