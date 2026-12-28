@@ -180,7 +180,7 @@ for (const track of tracks) {
   test(track + " installed launcher", { skip: process.platform === "win32" }, async t => {
     for (const mode of ["copy", "symlink"]) {
       await t.test(mode + " supports help and dry-run outside the installed directory", t => {
-        const { bin, profile, invoke, calls } = fixture(t, track, mode);
+        const { bin, work, profile, launcher, invoke, calls } = fixture(t, track, mode);
         for (const argv of [["--help"], ["probe", "--help"], ["status", "--help"]]) {
           const help = invoke(argv);
           assert.equal(help.status, 0, help.stderr);
@@ -188,9 +188,21 @@ for (const track of tracks) {
           assert.equal(help.stderr, "");
         }
         assert.equal(invoke(["create", "--base", " \t"]).status, 2);
-        const { status, stdout, stderr } = invoke([...create, "--name", "tree", "--dry-run"]);
+        const args = [...create, "--name", "tree", "--dry-run"];
+        const { status, stdout, stderr } = invoke(args);
         assert.equal(status, 0, stderr);
         assert.equal(stderr, "");
+        const directory = join(work, "operator's commands");
+        mkdirSync(directory);
+        symlinkSync(relative(directory, launcher), join(directory, "handoff link"));
+        symlinkSync(join(basename(directory), "handoff link"), join(work, "handoff shortcut"));
+        for (const link of [join(directory, "handoff link"), "./handoff shortcut"]) {
+          assert.deepEqual(invoke(args, {}, {}, [link, ...args]), { status, stdout, stderr });
+        }
+        unlinkSync(join(directory, "handoff link"));
+        const dangling = invoke(args, {}, {}, ["./handoff shortcut", ...args]);
+        assert.notEqual(dangling.status, 0);
+        assert.equal(dangling.stdout, "");
         assert.match(stdout, /\\ud83e\\udd8a/);
         assert.deepEqual(JSON.parse(stdout), {
           agentId: "main", label: "Tést / Fix!", message: "first\n" + "🦊".repeat(74) + "…",

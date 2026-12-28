@@ -1,8 +1,6 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-handoff_helper="$(dirname -- "${BASH_SOURCE[0]}")/team-handoff.mjs"
-
 CONFIG_FILE="${OPENCLAW_HANDOFF_ENV:-${XDG_CONFIG_HOME:-$HOME/.config}/openclaw/team-handoff.env}"
 if [ -f "$CONFIG_FILE" ]; then
   # The file supplies defaults only; variables already in the environment win.
@@ -176,6 +174,15 @@ case "$cmd" in
       echo "Team Handoff requires Node.js 22 or newer. Install Node.js on the local Bash PATH and retry." >&2
       exit 2
     fi
+    launcher="${BASH_SOURCE[0]}"
+    [[ "$launcher" = */* ]] || launcher="./$launcher"
+    if [[ -L "$launcher" ]]; then
+      launcher="$(printf '%s' "$launcher" | node -e '
+        const fs = require("node:fs");
+        process.stdout.write(fs.realpathSync.native(fs.readFileSync(0), { encoding: "buffer" }));
+      ')"
+    fi
+    handoff_helper="${launcher%/*}/team-handoff.mjs"
     ;;
 esac
 
