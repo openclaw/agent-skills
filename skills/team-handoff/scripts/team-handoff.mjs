@@ -4,7 +4,7 @@ import {
 } from "node:fs";
 import { isAscii } from "node:buffer";
 import { execFileSync } from "node:child_process";
-import { dirname, join } from "node:path";
+import { dirname } from "node:path";
 import { decodeBig5, big5FileEncoding } from "./big5.mjs";
 
 function json(value, indent = 0) {
@@ -24,8 +24,13 @@ function publishProfile(file, path) {
   }
 }
 
-function profile([path, url, ws]) {
-  const executable = readFileSync(0);
+function profile([url, ws]) {
+  // Bash supplies the two filesystem paths as bytes. Node argv would replace
+  // non-UTF-8 path bytes before validation or publication could open the file.
+  const paths = readFileSync(0);
+  const separator = paths.indexOf(0);
+  const path = paths.subarray(0, separator);
+  const executable = paths.subarray(separator + 1);
   if (executable.length) {
     const binary = realpathSync.native(executable);
     const config = {
@@ -37,16 +42,16 @@ function profile([path, url, ws]) {
         "Cf-Access-Token": { source: "exec", provider: "cloudflare-access", id: "token" },
       } } },
     };
-    const directory = dirname(path);
+    const directory = path.subarray(0, path.lastIndexOf(0x2f));
     mkdirSync(directory, { recursive: true });
-    const temp = mkdtempSync(join(directory, ".team-handoff-"));
+    const temp = mkdtempSync(Buffer.concat([directory, Buffer.from("/.team-handoff-")]), { encoding: "buffer" });
     try {
-      const file = join(temp, "openclaw.json");
+      const file = Buffer.concat([temp, Buffer.from("/openclaw.json")]);
       writeFileSync(file, json(config, 2), { mode: 0o600 });
       chmodSync(file, 0o600);
       try {
         publishProfile(file, path);
-        console.error("wrote " + path);
+        process.stderr.write(Buffer.concat([Buffer.from("wrote "), path, Buffer.from("\n")]));
         return;
       } catch (error) {
         if (error.code !== "EEXIST") throw error;

@@ -61,7 +61,7 @@ ensure_profile() {
     bin="${CLOUDFLARED:-$(command -v cloudflared || true)}"
     [ -n "$bin" ] || { echo "cloudflared not found; install it or set OPENCLAW_HANDOFF_CLOUDFLARED" >&2; return 2; }
   fi
-  printf '%s' "$bin" | node "$handoff_helper" profile "$config" "$URL" "$(ws_url)" || return 2
+  printf '%s\0%s' "$config" "$bin" | node "$handoff_helper" profile "$URL" "$(ws_url)" || return 2
 }
 
 remote_word() {

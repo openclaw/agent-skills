@@ -6,7 +6,7 @@ import {
   statSync, symlinkSync, unlinkSync, writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
-import { basename, dirname, join } from "node:path";
+import { basename, dirname, join, relative } from "node:path";
 import test from "node:test";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
@@ -286,6 +286,38 @@ for (const track of tracks) {
         { status: 1, stdout: "", stderr: "failure\n" });
       assert.equal(calls().length, 5);
     });
+
+    if (process.platform === "linux") {
+      await t.test("creates and reuses the exact legacy-encoded profile path from the caller's directory", t => {
+        const { root, work, bin, launcher, binary, invoke, calls } = fixture(t, track);
+        const locale = installedLocale(root, latin1);
+        if (!locale) return t.skip("no installed or buildable Latin-1 locale");
+        const bytesFile = join(root, "config-path.bytes");
+        const env = { ...locale, PYTHONUTF8: "0", OPENCLAW_HANDOFF_CLOUDFLARED: "./cloudflared link",
+          OPENCLAW_HANDOFF_CLI: "./openclaw", FIXTURE_CLI: join(bin, "openclaw fixture"), FIXTURE_CONFIG_BYTES: bytesFile };
+        symlinkSync(binary, join(work, "cloudflared link"));
+        writeFileSync(join(work, "openclaw"), [
+          "#!/bin/bash", "set -eu", 'test -f "$OPENCLAW_CONFIG_PATH"',
+          'printf "%s" "$OPENCLAW_CONFIG_PATH" > "$FIXTURE_CONFIG_BYTES"', 'exec "$FIXTURE_CLI" "$@"',
+        ].join("\n"), { mode: 0o700 });
+        const args = ["-c", "export OPENCLAW_HANDOFF_PROFILE_DIR=$(printf 'caf\\351'); exec /bin/bash \"$1\" probe",
+          "profile", relative(work, launcher)];
+        const raw = Buffer.concat([Buffer.from("caf"), Buffer.from([0xe9]), Buffer.from("/openclaw.json")]);
+        const path = Buffer.concat([Buffer.from(work + "/"), raw]);
+        const created = invoke([], {}, env, args);
+        assert.equal(created.status, 0, created.stderr);
+        assert.deepEqual(readFileSync(bytesFile), raw);
+        const before = readFileSync(path);
+        assert.equal(JSON.parse(before).secrets.providers["cloudflare-access"].command, binary);
+        assert.equal(statSync(path).mode & 0o777, 0o600);
+        const reused = invoke([], {}, { ...env, OPENCLAW_HANDOFF_CLOUDFLARED: "/missing" }, args);
+        assert.deepEqual(reused, { status: 0, stdout: "ok\n", stderr: "" });
+        assert.deepEqual(readFileSync(bytesFile), raw);
+        assert.deepEqual(readFileSync(path), before);
+        assert.equal(existsSync(join(work, "caf\ufffd")), false);
+        assert.equal(calls().length, 2);
+      });
+    }
 
     await t.test("reads HKSCS-2004 message files including decomposed and supplementary characters", t => {
       const { root, work, invoke, calls } = fixture(t, track);
