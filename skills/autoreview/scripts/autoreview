@@ -1482,14 +1482,9 @@ def safe_engine_env(
     }
     for key in engine_config_paths.get(engine or "", ()):
         if key == "CODEX_HOME":
-            value = os.environ.get(key)
-            normalized = (
-                normalize_external_env_path_value(repo, key, value)
-                if value
-                else None
-            )
-            if normalized:
-                env[key] = normalized
+            value = codex_source_home(repo)
+            if value is not None:
+                env[key] = str(value)
             continue
         value = os.environ.get(key)
         if value and external_env_path(repo, value):
@@ -7020,6 +7015,7 @@ def run_auth_status_probe(
             label=label,
             heartbeat_seconds=AUTH_STATUS_TIMEOUT_SECONDS,
             max_runtime_seconds=AUTH_STATUS_TIMEOUT_SECONDS,
+            stop_on_output=lambda _name, _line: False,
             env=env,
         )
     except (OSError, subprocess.SubprocessError):
@@ -7389,8 +7385,13 @@ def run_codex(args: argparse.Namespace, repo: Path, prompt: str) -> str:
             )
             codex_bin = resolve_command(args.codex_bin, repo)
             if not command_auth:
+                source_codex_home = codex_source_home(repo)
+                runtime_codex_home.mkdir(parents=True, exist_ok=True)
                 subscription_env = safe_engine_env(
                     repo, [Path(codex_bin).parent], engine="codex",
+                )
+                subscription_env["CODEX_HOME"] = str(
+                    source_codex_home or runtime_codex_home
                 )
                 if codex_subscription_login_missing(
                     repo, codex_bin, temp_root, env=subscription_env,

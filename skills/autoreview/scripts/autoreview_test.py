@@ -2879,6 +2879,7 @@ class AutoreviewAuthFallbackTests(unittest.TestCase):
                 )
                 self.assertEqual(kwargs["input_text"], "")
                 self.assertEqual(kwargs["max_runtime_seconds"], 10)
+                self.assertIsNotNone(kwargs["stop_on_output"])
 
     def test_login_probe_drops_checkout_path_and_startup_hooks(self) -> None:
         checkout_bin = self.repo / "bin"
@@ -3008,6 +3009,73 @@ class AutoreviewAuthFallbackTests(unittest.TestCase):
                 self.assertFalse(self.process_is_running(pid))
         self.assertTrue(self.process_is_running(unrelated.pid))
 
+    def test_login_probe_open_pipe_deadline_still_launches_reviewer(self) -> None:
+        child_pid_path = self.root / "open-pipe-child-pid"
+        review_started_path = self.root / "open-pipe-review-started"
+        child = "import time; time.sleep(4)"
+        launcher = (
+            "import subprocess,sys,time; from pathlib import Path; "
+            f"child = subprocess.Popen([sys.executable, '-c', {child!r}]); "
+            f"Path({str(child_pid_path)!r}).write_text(str(child.pid)); "
+            "time.sleep(60)"
+        )
+        launcher_command = [sys.executable, "-c", launcher]
+        with mock.patch.object(sys, "argv", [
+            "autoreview", "--no-web-search", "--engine-timeout-seconds", "900",
+        ]):
+            args = AUTOREVIEW.reviewer_args(AUTOREVIEW.parse_args())[0]
+        args.model = "review-model"
+        args.fallback_model = None
+        args.codex_config = []
+        real_probe = AUTOREVIEW.run_auth_status_probe
+        real_terminate = AUTOREVIEW.terminate_process_group
+
+        def probe(_command, cwd, **kwargs):
+            return real_probe(launcher_command, cwd, **kwargs)
+
+        def terminate(proc, grace_seconds=AUTOREVIEW._OWNED_PROCESS_GRACE_SECONDS):
+            if proc.args == launcher_command:
+                if proc.poll() is None:
+                    proc.kill()
+                    proc.wait(timeout=1)
+                return
+            real_terminate(proc, grace_seconds)
+
+        def reviewer_command(
+            _args, _repo, _review_root, _runtime_root, _schema_path,
+            output_path, _model, **_kwargs,
+        ):
+            script = (
+                "import sys; from pathlib import Path; "
+                "Path(sys.argv[1]).write_text('started'); "
+                "Path(sys.argv[2]).write_text('clean')"
+            )
+            return [
+                sys.executable, "-c", script,
+                str(review_started_path), str(output_path),
+            ]
+
+        started = time.monotonic()
+        with mock.patch.object(AUTOREVIEW, "AUTH_STATUS_TIMEOUT_SECONDS", 0.75), \
+                mock.patch.object(AUTOREVIEW, "_TIMED_OUT_STREAM_DRAIN_SECONDS", 0.25), \
+                mock.patch.object(AUTOREVIEW, "resolve_command", return_value=sys.executable), \
+                mock.patch.object(AUTOREVIEW, "ensure_codex_isolation_supported"), \
+                mock.patch.object(AUTOREVIEW, "run_auth_status_probe", side_effect=probe), \
+                mock.patch.object(AUTOREVIEW, "terminate_process_group", side_effect=terminate), \
+                mock.patch.object(AUTOREVIEW, "codex_command", side_effect=reviewer_command):
+            result = AUTOREVIEW.run_codex(args, self.repo, "same review input")
+        elapsed = time.monotonic() - started
+        self.assertEqual(result, "clean")
+        self.assertTrue(review_started_path.exists())
+        self.assertTrue(child_pid_path.exists())
+        child_pid = int(child_pid_path.read_text())
+        self.assertTrue(self.process_is_running(child_pid))
+        self.assertLess(elapsed, 2.5)
+        deadline = time.monotonic() + 6
+        while self.process_is_running(child_pid) and time.monotonic() < deadline:
+            time.sleep(0.05)
+        self.assertFalse(self.process_is_running(child_pid))
+
     @staticmethod
     def process_is_running(pid: int) -> bool:
         if os.name == "nt":
@@ -3026,7 +3094,14 @@ class AutoreviewAuthFallbackTests(unittest.TestCase):
             return False
         except PermissionError:
             return True
-        return True
+        result = subprocess.run(
+            ["ps", "-o", "stat=", "-p", str(pid)],
+            text=True,
+            capture_output=True,
+            check=False,
+        )
+        state = result.stdout.strip()
+        return result.returncode == 0 and bool(state) and not state.startswith("Z")
 
     def test_codex_effective_policy_reports_login_and_provider_ownership(self) -> None:
         cases = (
@@ -3200,7 +3275,7 @@ class AutoreviewAuthFallbackTests(unittest.TestCase):
             return False
 
         with contextlib.chdir(self.repo), mock.patch.dict(
-            os.environ, {"CODEX_HOME": "../operator"}, clear=False,
+            os.environ, {"CODEX_HOME": "  ../operator  "}, clear=False,
         ), mock.patch.object(
             AUTOREVIEW, "resolve_command", return_value=sys.executable,
         ), mock.patch.object(
@@ -3219,6 +3294,55 @@ class AutoreviewAuthFallbackTests(unittest.TestCase):
             environment["CODEX_HOME"] == str(operator_home)
             for environment in environments
         ))
+
+    def test_codex_probes_use_empty_runtime_home_for_unsafe_source(self) -> None:
+        unsafe_home = self.repo / "operator"
+        unsafe_home.mkdir()
+        with mock.patch.object(sys, "argv", [
+            "autoreview", "--no-web-search", "--engine-timeout-seconds", "900",
+        ]):
+            args = AUTOREVIEW.reviewer_args(AUTOREVIEW.parse_args())[0]
+        args.codex_config = []
+        environments = []
+
+        def record_environment(env):
+            path = Path(env["CODEX_HOME"])
+            environments.append((
+                path,
+                path.is_dir(),
+                AUTOREVIEW.external_env_path(self.repo, str(path)),
+            ))
+
+        def login_missing(_repo, _codex_bin, *_args, env=None, **_kwargs):
+            record_environment(env)
+            return True
+
+        def environment_present(_repo, _codex_bin, *_args, env=None, **_kwargs):
+            record_environment(env)
+            return False
+
+        with mock.patch.dict(
+            os.environ, {"CODEX_HOME": str(unsafe_home)}, clear=False,
+        ), mock.patch.object(
+            AUTOREVIEW, "resolve_command", return_value=sys.executable,
+        ), mock.patch.object(
+            AUTOREVIEW, "ensure_codex_isolation_supported",
+        ), mock.patch.object(
+            AUTOREVIEW, "load_codex_auth_fallback_route", return_value=None,
+        ), mock.patch.object(
+            AUTOREVIEW, "codex_subscription_login_missing", side_effect=login_missing,
+        ), mock.patch.object(
+            AUTOREVIEW, "codex_environment_auth_present", side_effect=environment_present,
+        ):
+            with self.assertRaises(AUTOREVIEW.ReviewerUnavailable):
+                AUTOREVIEW.run_codex(args, self.repo, "same review input")
+        self.assertEqual(len(environments), 2)
+        self.assertEqual(environments[0][0], environments[1][0])
+        for path, existed, external in environments:
+            self.assertNotEqual(path, unsafe_home)
+            self.assertEqual(path.name, "codex-home")
+            self.assertTrue(existed)
+            self.assertTrue(external)
 
     @unittest.skipUnless(os.name == "nt", "native Windows environment lookup")
     def test_windows_mixed_case_managed_provider_reaches_endpoint(self) -> None:

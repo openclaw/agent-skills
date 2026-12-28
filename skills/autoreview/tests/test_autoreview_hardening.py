@@ -6415,6 +6415,8 @@ time.sleep(60)
         old = os.environ.copy()
         with tempfile.TemporaryDirectory() as tempdir:
             repo = init_repo(Path(tempdir))
+            codex_home = Path(tempdir) / "codex-auth"
+            codex_home.mkdir()
             try:
                 os.environ["GIT_DIR"] = "/tmp/unsafe-git-dir"
                 os.environ["GIT_CONFIG_COUNT"] = "99"
@@ -6430,7 +6432,7 @@ time.sleep(60)
                 os.environ["OPENCODE_PERMISSION"] = "allow"
                 os.environ["OPENCODE_AUTO_SHARE"] = "1"
                 os.environ["COPILOT_ALLOW_ALL"] = "1"
-                os.environ["CODEX_HOME"] = "/tmp/codex-auth"
+                os.environ["CODEX_HOME"] = str(codex_home)
                 os.environ["DBUS_SESSION_BUS_ADDRESS"] = "unix:path=/run/user/1000/bus"
                 os.environ["XDG_RUNTIME_DIR"] = "/run/user/1000"
                 os.environ["CLAUDE_CONFIG_DIR"] = "/tmp/claude-auth"
@@ -6492,7 +6494,7 @@ time.sleep(60)
                 self.assertEqual(env["DISABLE_TELEMETRY"], "1")
                 self.assertEqual(
                     env["CODEX_HOME"],
-                    str(Path("/tmp/codex-auth").resolve()),
+                    str(codex_home.resolve()),
                 )
                 if os.name == "nt":
                     self.assertNotIn("DBUS_SESSION_BUS_ADDRESS", env)
