@@ -3012,14 +3012,13 @@ class AutoreviewAuthFallbackTests(unittest.TestCase):
     def test_login_probe_open_pipe_deadline_still_launches_reviewer(self) -> None:
         child_pid_path = self.root / "open-pipe-child-pid"
         review_started_path = self.root / "open-pipe-review-started"
-        emit_path = self.root / "open-pipe-emit"
         attempted_path = self.root / "open-pipe-attempted"
         completed_path = self.root / "open-pipe-completed"
         cancelled_path = self.root / "open-pipe-cancelled"
         child = (
             "import os,sys,time; from pathlib import Path; "
-            f"emit = Path({str(emit_path)!r}); "
-            "exec(\"while not emit.exists():\\n time.sleep(0.01)\"); "
+            f"review_started = Path({str(review_started_path)!r}); "
+            "exec(\"while not review_started.exists():\\n time.sleep(0.01)\"); "
             f"Path({str(attempted_path)!r}).write_text('attempted'); "
             "exec(\"try:\\n for _index in range(256): sys.stdout.write('x' * 65536); sys.stdout.flush()\\n"
             f" Path({str(completed_path)!r}).write_text('completed')\\n"
@@ -3067,8 +3066,9 @@ class AutoreviewAuthFallbackTests(unittest.TestCase):
             output_path, _model, **_kwargs,
         ):
             script = (
-                "import sys; from pathlib import Path; "
+                "import sys,time; from pathlib import Path; "
                 "Path(sys.argv[1]).write_text('started'); "
+                "time.sleep(0.75); "
                 "Path(sys.argv[2]).write_text('clean')"
             )
             return [
@@ -3093,8 +3093,6 @@ class AutoreviewAuthFallbackTests(unittest.TestCase):
         child_pid = int(child_pid_path.read_text())
         self.assertTrue(self.process_is_running(child_pid))
         self.assertLess(elapsed, 2.5)
-        queued = sum(instance.qsize() for instance in queues)
-        emit_path.write_text("emit")
         deadline = time.monotonic() + 2
         while not attempted_path.exists() and time.monotonic() < deadline:
             time.sleep(0.01)
@@ -3104,7 +3102,7 @@ class AutoreviewAuthFallbackTests(unittest.TestCase):
             time.sleep(0.01)
         self.assertTrue(cancelled_path.exists())
         self.assertFalse(completed_path.exists())
-        self.assertEqual(sum(instance.qsize() for instance in queues), queued)
+        self.assertEqual(sum(instance.qsize() for instance in queues), 0)
         deadline = time.monotonic() + 6
         while self.process_is_running(child_pid) and time.monotonic() < deadline:
             time.sleep(0.05)
