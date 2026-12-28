@@ -26,6 +26,12 @@ name alone does not identify a canonical module. An empty Darwin charmap
 in an unsuffixed locale selects UTF-8. For other registered custom codecs,
 the system converter owns conversion. Unknown names refuse even ASCII.
 
+Native argument conversion on Linux uses the installed converter. If it
+cannot run, ASCII-only fields in the qualified native charmaps retain
+their bytes. All 127 non-NUL ASCII bytes round-tripped through libc
+argument decoding and iconv for each supported Debian stock charmap and
+a configured CP1252 locale. Non-ASCII arguments still need the converter.
+
 To compare with a reference interpreter, put python3 on PATH and set
 TEAM_HANDOFF_TEST_REFERENCE to the tagged v0.12.0 team-handoff.sh before
 running node --test scripts/team-handoff-codecs.test.mjs. The test hashes

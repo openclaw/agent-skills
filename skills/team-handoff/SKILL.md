@@ -29,7 +29,9 @@ handoffs in an explicit C or POSIX locale also work without locale tools.
 The installed file reader uses the released Python 3.14 character mappings for
 the stock macOS, Ubuntu and Debian locales. This includes Big5, Big5-HKSCS,
 GB18030, Shift-JIS, EUC-JP and EUC-KR. Command arguments keep their native
-encoding. Legacy argument encodings require the POSIX `iconv` utility. A
+encoding. In the stock Linux locales supported for message files, ASCII
+arguments work without `iconv`.
+Non-ASCII arguments in legacy Linux locales require the POSIX `iconv` utility. A
 custom locale with another recognized Python text codec also uses `iconv`
 for its files. Its mapping depends on that system converter. A charset the
 released file reader cannot recognize stops the handoff before a Gateway call.

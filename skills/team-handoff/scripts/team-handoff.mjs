@@ -81,7 +81,7 @@ function prefix(text, length) {
   return prefix;
 }
 
-function decode(bytes, charset, source, recovery) {
+function decode(bytes, charset, source, recovery, asciiIfConverterMissing = false) {
   const invalid = "Cannot read " + source + " in " + charset + ". " + recovery;
   if (charset === "US-ASCII") {
     if (isAscii(bytes)) return bytes.toString("ascii");
@@ -94,11 +94,19 @@ function decode(bytes, charset, source, recovery) {
     return new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(decoded);
   } catch (error) {
     if (["ENOENT", "EACCES", "EPERM"].includes(error.code)) {
+      if (asciiIfConverterMissing && isAscii(bytes)) return bytes.toString("ascii");
       throw new Error("Cannot run iconv for " + charset + ". Install iconv and make it executable on PATH.");
     }
     throw new Error(invalid);
   }
 }
+
+const asciiArgumentCharsets = new Set([
+  "BIG5", "BIG5-HKSCS", "CP1251", "CP1252", "CP1255", "EUC-JP", "EUC-KR", "GB18030", "GB2312", "GBK",
+  "ISO-8859-1", "ISO-8859-2", "ISO-8859-3", "ISO-8859-5", "ISO-8859-6", "ISO-8859-7", "ISO-8859-8",
+  "ISO-8859-9", "ISO-8859-10", "ISO-8859-13", "ISO-8859-14", "ISO-8859-15", "KOI8-R", "KOI8-T", "KOI8-U",
+  "PT154", "RK1048", "TIS-620",
+]);
 
 function fields(fd, charset, flags) {
   const input = readFileSync(fd);
@@ -109,7 +117,8 @@ function fields(fd, charset, flags) {
     if (end < 0) throw new Error("Missing handoff field for " + flag);
     const bytes = input.subarray(start, end);
     start = end + 1;
-    return decode(bytes, encoding, flag, "Re-enter that argument as text valid in " + encoding + ".");
+    return decode(bytes, encoding, flag, "Re-enter that argument as text valid in " + encoding + ".",
+      asciiArgumentCharsets.has(encoding));
   });
 }
 

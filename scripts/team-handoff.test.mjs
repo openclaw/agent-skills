@@ -370,14 +370,19 @@ for (const track of tracks) {
         }
       });
       await t.test("an installed charmap without a released text codec refuses ASCII", t => {
-        const { root, work, invoke, calls } = fixture(t, track);
+        const { root, work, bin, invoke, calls } = fixture(t, track);
         const locale = installedLocale(root, { suffix: /\.armscii-?8$/i, charmap: /^armscii-?8$/i,
           base: "hy_AM", encoding: "ARMSCII-8" });
         if (!locale) return t.skip("locale unavailable on this host");
         writeFileSync(join(work, "handoff notes.md"), "handoff");
-        const result = invoke(["create", "--label", "ordinary", "--message-file", "handoff notes.md"], accepted,
-          { ...locale, PYTHONUTF8: "0" });
-        assert.equal(result.status, 1);
+        const args = ["create", "--label", "ordinary", "--message-file", "handoff notes.md"];
+        const env = { ...locale, PYTHONUTF8: "0" };
+        assert.equal(invoke(args, accepted, env).status, 1);
+        assert.equal(calls().length, 0);
+        unlinkSync(join(bin, "iconv"));
+        const missing = invoke(args, accepted, env);
+        assert.equal(missing.status, 1);
+        if (track === "candidate" && process.platform === "linux") assert.match(missing.stderr, /Cannot run iconv/);
         assert.equal(calls().length, 0);
       });
     });
@@ -476,6 +481,7 @@ for (const track of tracks) {
       unlinkSync(converter);
       for (const unavailable of ["missing", "not executable"]) {
         if (unavailable === "not executable") writeFileSync(converter, "", { mode: 0o600 });
+        const before = calls().length;
         const preview = invoke([...create, "--dry-run"], {}, { ...locale, PYTHONUTF8: "0" });
         if (track === "released" || process.platform === "darwin") {
           assert.equal(preview.status, 0, preview.stderr);
@@ -485,7 +491,24 @@ for (const track of tracks) {
           assert.match(preview.stderr, /iconv.*executable.*PATH/);
           assert.doesNotMatch(preview.stderr, /Re-enter/);
         }
-        assert.equal(calls().length, 0);
+        assert.equal(calls().length, before);
+        const created = invoke(["create", "--label", "Review", "--message-file", "handoff notes.md"], accepted,
+          { ...locale, PYTHONUTF8: "0" });
+        assert.equal(created.status, 0, created.stderr);
+        assert.equal(calls().length, before + 1);
+        const command = calls().at(-1).args;
+        assert.deepEqual(command.slice(0, 3), ["gateway", "call", "sessions.create"]);
+        assert.deepEqual(JSON.parse(command.at(-1)), { agentId: "main", label: "Review", message: "café",
+          projectId: "from-env", worktree: true, worktreeBaseRef: "origin/main" });
+      }
+      if (track === "candidate" && process.platform === "linux") {
+        unlinkSync(converter);
+        writeFileSync(converter, "#!/bin/sh\nexit 1\n", { mode: 0o700 });
+        const refused = invoke(["create", "--label", "Review", "--message-file", "handoff notes.md"], accepted,
+          { ...locale, PYTHONUTF8: "0" });
+        assert.equal(refused.status, 1);
+        assert.match(refused.stderr, /Cannot read --agent/);
+        assert.equal(calls().length, 2);
       }
     });
 
