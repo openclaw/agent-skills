@@ -5,6 +5,7 @@ import {
 import { isAscii } from "node:buffer";
 import { execFileSync } from "node:child_process";
 import { dirname, join } from "node:path";
+import { decodeBig5, big5FileEncoding } from "./big5.mjs";
 
 function json(value, indent = 0) {
   let text = JSON.stringify(value ?? null, null, indent);
@@ -107,10 +108,19 @@ function fields(fd, charset, flags) {
   });
 }
 
+function readMessage(path, charset) {
+  const bytes = readFileSync(3);
+  const recovery = "Choose the file's encoding or save the file as UTF-8 and run with PYTHONUTF8=1.";
+  const encoding = big5FileEncoding(charset);
+  if (!encoding) return decode(bytes, charset, path, recovery);
+  const text = decodeBig5(bytes, encoding);
+  if (text === undefined) throw new Error("Cannot read " + path + " in " + charset + ". " + recovery);
+  return text;
+}
+
 function createParams([dry, charset, path]) {
   const [agentId, projectId, label, name, base] = fields(0, charset, ["--agent", "--project", "--label", "--name", "--base"]);
-  const message = decode(readFileSync(3), charset, path,
-    "Choose the file's encoding or save the file as UTF-8 and run with PYTHONUTF8=1.").replace(/\r\n?/g, "\n");
+  const message = readMessage(path, charset).replace(/\r\n?/g, "\n");
   const params = { agentId, label, message, projectId, worktree: true, worktreeBaseRef: base };
   if (name) params.worktreeName = name;
   if (dry === "1") params.message = prefix(message, 80) + "…";

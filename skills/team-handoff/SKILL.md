@@ -26,7 +26,9 @@ The launcher checks for Node.js before calling either route. Message files
 use the local character encoding reported by `locale charmap`. An explicit
 UTF-8 locale name also works when the `locale` utility is missing. ASCII
 handoffs in an explicit C or POSIX locale also work without locale tools.
-Other non-UTF-8 encodings require the POSIX `iconv` utility. The C and POSIX
+Big5 and Big5-HKSCS message files use their released Python character mappings. Command
+arguments keep their native encoding. Legacy argument encodings and other
+non-UTF-8 file encodings require the POSIX `iconv` utility. The C and POSIX
 defaults use UTF-8, as does fallback to the C locale when the requested locale
 is unavailable. Existing `PYTHONUTF8=1` (force UTF-8) and `PYTHONUTF8=0` (use the
 locale) settings still apply. With only `LANG=C`, the launcher uses an

@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
+import { createHash } from "node:crypto";
 import {
   copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync,
   statSync, symlinkSync, unlinkSync, writeFileSync,
@@ -8,6 +9,8 @@ import { tmpdir } from "node:os";
 import { basename, dirname, join } from "node:path";
 import test from "node:test";
 import { fileURLToPath, pathToFileURL } from "node:url";
+
+import { decodeBig5, big5FileEncoding } from "../skills/team-handoff/scripts/big5.mjs";
 
 const installer = fileURLToPath(new URL("./install-skills.cjs", import.meta.url));
 const reference = process.env.TEAM_HANDOFF_TEST_REFERENCE;
@@ -108,23 +111,72 @@ function fixture(t, track, mode = "copy") {
   return { root, home, bin, work, launcher, binary: realpathSync(binary), profile, config, invoke, calls };
 }
 
-function latin1Locale(root) {
+const latin1 = { suffix: /\.(?:iso-?8859-?1|latin1)$/i, charmap: /^ISO-?8859-?1$/i, base: "en_US", encoding: "ISO-8859-1" };
+const big5 = { suffix: /\.big5$/i, charmap: /^big5$/i, base: "zh_TW", encoding: "BIG5" };
+
+const hkscs = { suffix: /(?:\.big5-?hkscs|^zh_HK)$/i, charmap: /^big5-?hkscs$/i, base: "zh_HK", encoding: "BIG5-HKSCS" };
+
+function installedLocale(root, { suffix, charmap, base, encoding }) {
   const locales = run("/usr/bin/locale", ["-a"]).stdout.split(/\s+/);
-  const installed = locales.find(name => /\.(?:iso-?8859-?1|latin1)$/i.test(name));
-  let locale = { LC_ALL: installed };
-  if (!installed) {
-    if (!existsSync("/usr/share/i18n/locales/en_US") || !existsSync("/usr/bin/localedef")) return;
+  let locale = { LC_ALL: locales.find(name => suffix.test(name) &&
+    charmap.test(run("/usr/bin/locale", ["charmap"], { env: { LC_ALL: name } }).stdout.trim())) };
+  if (!locale.LC_ALL) {
+    if (!existsSync("/usr/share/i18n/locales/" + base) || !existsSync("/usr/bin/localedef")) return;
     const directory = join(root, "locales");
     mkdirSync(directory);
-    const name = "en_US.ISO-8859-1";
-    const built = run("/usr/bin/localedef", ["-i", "en_US", "-f", "ISO-8859-1", join(directory, name)]);
+    const name = base + "." + encoding;
+    const built = run("/usr/bin/localedef", ["-i", base, "-f", encoding, join(directory, name)]);
     assert.equal(built.status, 0, built.stderr);
     locale = { LOCPATH: directory, LC_ALL: name };
   }
   const probe = run("/usr/bin/locale", ["charmap"], { env: locale });
-  assert.match(probe.stdout.trim(), /^ISO-?8859-?1$/i, probe.stderr);
+  assert.match(probe.stdout.trim(), charmap, probe.stderr);
   return locale;
 }
+
+for (const [codec, expected] of [
+  ["big5", "f9d8960c724a7288aaa42c530e81c56dfb10fbbcabc91ef9ba15894a47d69887"],
+  ["big5hkscs", "94837aeeaf58623e73f4e1aa9c8b49adbc68b04a8bffb995906f0cd2d6f9710a"],
+]) {
+  test(codec + " file decoder matches the released Python repertoire and strict errors", () => {
+    const digest = createHash("sha256");
+    function observe(bytes) {
+      const decoded = decodeBig5(bytes, codec);
+      if (decoded === undefined) {
+        digest.update(Buffer.from([255]));
+      } else {
+        const utf8 = Buffer.from(decoded);
+        digest.update(Buffer.from([utf8.length])).update(utf8);
+      }
+    }
+    for (let byte = 0; byte < 256; byte++) observe(Buffer.from([byte]));
+    for (let pair = 0; pair < 65536; pair++) observe(Buffer.from([pair >> 8, pair & 255]));
+    const mixed = ["", "616263", "00a14500", "61a14562", "a140a145a440", "a14581", "a145ff", "a145a1",
+      "61a17f62", "a130a145", "ffffa145", "a145ff80", "a145a145a145", "80a14500", "00a145a17f61",
+      "a140a145a440ff", "fea140", "a1a1a1a1", "81408140"];
+    for (const hex of mixed) observe(Buffer.from(hex, "hex"));
+    const result = digest.digest("hex");
+    assert.equal(result, expected);
+    if (reference) {
+      const oracle = run("python3", ["-c", [
+        "import hashlib, itertools, sys", "digest = hashlib.sha256()",
+        "singles = (bytes([i]) for i in range(256))", "pairs = (i.to_bytes(2, 'big') for i in range(65536))",
+        "for data in itertools.chain(singles, pairs, map(bytes.fromhex, sys.argv[2:])):",
+        "    try: text = data.decode(sys.argv[1], 'strict').encode('utf8')",
+        "    except UnicodeDecodeError: digest.update(bytes([255]))",
+        "    else: digest.update(bytes([len(text)]) + text)", "print(digest.hexdigest())",
+      ].join("\n"), codec, ...mixed]);
+      assert.equal(oracle.status, 0, oracle.stderr);
+      assert.equal(oracle.stdout.trim(), result);
+    }
+  });
+}
+
+test("Big5 file codec aliases follow the released Python names", () => {
+  for (const name of ["Big5", "BIG5", "big5_tw", "csbig5", "x-mac-trad-chinese"]) assert.equal(big5FileEncoding(name), "big5");
+  for (const name of ["Big5HKSCS", "BIG5-HKSCS", "csbig5hkscs", "big5_hkscs", "hkscs"]) assert.equal(big5FileEncoding(name), "big5hkscs");
+  for (const name of ["CP950", "BIG-5"]) assert.equal(big5FileEncoding(name), undefined);
+});
 
 const create = ["create", "--label", "Tést / Fix!", "--message-file", "handoff notes.md"];
 const accepted = { ok: true, key, runId: "run-1", status: "running" };
@@ -235,9 +287,66 @@ for (const track of tracks) {
       assert.equal(calls().length, 5);
     });
 
+    await t.test("reads HKSCS-2004 message files including decomposed and supplementary characters", t => {
+      const { root, work, invoke, calls } = fixture(t, track);
+      const locale = installedLocale(root, hkscs);
+      if (!locale) return t.skip("no installed or buildable HKSCS locale");
+      const env = { ...locale, PYTHONUTF8: "0" };
+      const args = ["create", "--label", "ordinary", "--message-file", "handoff notes.md"];
+      const path = join(work, "handoff notes.md");
+      writeFileSync(path, Buffer.from("8862886488a388a5a15a8745", "hex"));
+      const created = invoke(args, accepted, env);
+      assert.equal(created.status, 0, created.stderr);
+      assert.equal(calls().length, 1);
+      const command = calls()[0].args;
+      assert.deepEqual(command.slice(0, 3), ["gateway", "call", "sessions.create"]);
+      const params = JSON.parse(command.at(-1));
+      assert.equal(params.message, "\u00ca\u0304\u00ca\u030c\u00ea\u0304\u00ea\u030c\u2574\u{27267}");
+      assert.equal(params.label, "ordinary");
+      for (const hex of ["8862ff", "877a", "88"]) {
+        writeFileSync(path, Buffer.from(hex, "hex"));
+        assert.equal(invoke(args, accepted, env).status, 1);
+        assert.equal(calls().length, 1);
+      }
+    });
+
+    await t.test("reads Big5 message bytes with the released file codec and preserves argument decoding", t => {
+      const { root, work, launcher, invoke, calls } = fixture(t, track);
+      const locale = installedLocale(root, big5);
+      if (!locale) return t.skip("no installed or buildable Big5 locale");
+      const env = { ...locale, PYTHONUTF8: "0" };
+      const args = ["create", "--label", "label-\u2027", "--message-file", "handoff notes.md"];
+      const bashArgs = process.platform === "linux" ? ["-c",
+        "label=$(printf '\\241\\105'); exec /bin/bash \"$1\" create --label \"$label\" --message-file 'handoff notes.md'",
+        "big5-label", launcher] : [launcher, ...args];
+      writeFileSync(join(work, "handoff notes.md"), Buffer.from([0xa1, 0x45]));
+      const created = invoke(args, accepted, env, bashArgs);
+      assert.equal(created.status, 0, created.stderr);
+      assert.equal(calls().length, 1);
+      const command = calls()[0].args;
+      assert.deepEqual(command.slice(0, 3), ["gateway", "call", "sessions.create"]);
+      const params = JSON.parse(command.at(-1));
+      assert.equal(params.message, "\u2022");
+      assert.equal(params.label, process.platform === "linux" ? "\u2027" : "label-\u2027");
+      writeFileSync(join(work, "handoff notes.md"), Buffer.from([0xa1]));
+      assert.equal(invoke(args, accepted, env, bashArgs).status, 1);
+      assert.equal(calls().length, 1);
+      if (track === "candidate") {
+        const map = join(dirname(launcher), "big5-index.bin");
+        const damaged = readFileSync(map);
+        damaged[0] ^= 1;
+        writeFileSync(map, damaged);
+        writeFileSync(join(work, "handoff notes.md"), Buffer.from([0xa1, 0x45]));
+        const result = invoke(args, accepted, env, bashArgs);
+        assert.equal(result.status, 1);
+        assert.match(result.stderr, /Big5 mapping.*Reinstall/);
+        assert.equal(calls().length, 1);
+      }
+    });
+
     await t.test("reads a message using a genuine Latin-1 locale", t => {
       const { root, work, bin, launcher, invoke } = fixture(t, track);
-      const locale = latin1Locale(root);
+      const locale = installedLocale(root, latin1);
       if (!locale) return t.skip("no available or buildable Latin-1 locale");
       writeFileSync(join(work, "handoff notes.md"), Buffer.from("caf\u00e9\r\n\u0080", "latin1"));
       const result = invoke([...create, "--dry-run"], {}, { ...locale, PYTHONUTF8: "0" });
