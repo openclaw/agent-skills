@@ -3134,7 +3134,8 @@ class AutoreviewAuthFallbackTests(unittest.TestCase):
             f"started = Path({str(started_path)!r}); "
             "deadline = time.monotonic() + 5; "
             "exec(\"while not started.exists():\\n if time.monotonic() >= deadline: raise SystemExit(3)\\n time.sleep(0.01)\"); "
-            f"Path({str(pids_path)!r}).write_text(json.dumps([os.getpid(), child.pid])); "
+            f"pids = Path({str(pids_path)!r}); pending = pids.with_suffix('.pending'); "
+            "pending.write_text(json.dumps([os.getpid(), child.pid])); pending.replace(pids); "
             "time.sleep(60)"
         )
         with mock.patch.object(sys, "argv", [
