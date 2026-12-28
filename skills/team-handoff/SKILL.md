@@ -31,6 +31,10 @@ locale) settings still apply. With only `LANG=C`, the launcher uses an
 available UTF-8 locale unless `PYTHONCOERCECLOCALE=0` disables coercion.
 Commands never invoke a Python interpreter.
 
+In a legacy locale, the default follows Python 3.14, which the catalog
+uses for validation. Operators who previously used Python 3.15's default
+UTF-8 decoding in such a locale can retain it with `PYTHONUTF8=1`.
+
 ## Setup (once per machine)
 
 Omit optional flags to use configured defaults. Explicit options require

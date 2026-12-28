@@ -235,7 +235,7 @@ for (const track of tracks) {
     });
 
     await t.test("reads a message using a genuine Latin-1 locale", t => {
-      const { root, work, launcher, invoke } = fixture(t, track);
+      const { root, work, bin, launcher, invoke } = fixture(t, track);
       const locale = latin1Locale(root);
       if (!locale) return t.skip("no available or buildable Latin-1 locale");
       writeFileSync(join(work, "handoff notes.md"), Buffer.from("caf\u00e9\r\n\u0080", "latin1"));
@@ -256,6 +256,16 @@ for (const track of tracks) {
         assert.equal(JSON.parse(raw.stdout).label, "café");
         assert.equal(JSON.parse(raw.stdout).message, "x" + ellipsis);
       }
+      writeFileSync(join(work, "handoff notes.md"), "café", "utf8");
+      for (const mode of [undefined, "0", "1"]) {
+        const settings = { ...locale, PYTHONUTF8: mode };
+        const expectedUtf8 = track === "released"
+          ? run(join(bin, "python3"), ["-c", "import sys; print(sys.flags.utf8_mode)"], { env: settings }).stdout.trim() === "1"
+          : mode === "1";
+        const preview = invoke([...create, "--dry-run"], {}, settings);
+        assert.equal(preview.status, 0, preview.stderr);
+        assert.equal(JSON.parse(preview.stdout).message, (expectedUtf8 ? "café" : "cafÃ©") + (expectedUtf8 ? "…" : ellipsis));
+      }
     });
 
     if (process.platform === "linux") {
@@ -269,12 +279,24 @@ for (const track of tracks) {
 
       await t.test("coerces the C locale unless the operator disables coercion", t => {
         const { invoke, calls } = fixture(t, track);
-        const env = { LANG: "C", LC_ALL: undefined, PYTHONUTF8: "0" };
-        const coerced = invoke([...create, "--dry-run"], {}, env);
-        assert.equal(coerced.status, 0, coerced.stderr);
-        assert.equal(JSON.parse(coerced.stdout).message, "first\n" + "🦊".repeat(74) + "…");
-        assert.equal(invoke([...create, "--dry-run"], {}, { ...env, PYTHONCOERCECLOCALE: "0" }).status, 1);
+        for (const LC_CTYPE of [undefined, "unavailable.UTF-8"]) {
+          const env = { LANG: "C", LC_ALL: undefined, LC_CTYPE, PYTHONUTF8: "0" };
+          const coerced = invoke([...create, "--dry-run"], {}, env);
+          assert.equal(coerced.status, 0, coerced.stderr);
+          assert.equal(JSON.parse(coerced.stdout).message, "first\n" + "🦊".repeat(74) + "…");
+          assert.equal(invoke([...create, "--dry-run"], {}, { ...env, PYTHONCOERCECLOCALE: "0" }).status, 1);
+        }
         assert.deepEqual(calls(), []);
+      });
+
+      await t.test("resolves a raw-byte cloudflared symlink before writing its executable path", t => {
+        const { bin, binary, config, launcher, invoke } = fixture(t, track);
+        symlinkSync(binary, Buffer.concat([Buffer.from(join(bin, "flare")), Buffer.from([0xe9])]));
+        const result = invoke([], {}, { LC_ALL: "C.UTF-8", PYTHONUTF8: "1" }, ["-c",
+          "printf -v OPENCLAW_HANDOFF_CLOUDFLARED '%s/flare\\351' \"$2\"; export OPENCLAW_HANDOFF_CLOUDFLARED; exec /bin/bash \"$1\" probe",
+          "raw-symlink", launcher, bin]);
+        assert.equal(result.status, 0, result.stderr);
+        assert.equal(JSON.parse(readFileSync(config, "utf8")).secrets.providers["cloudflare-access"].command, binary);
       });
 
       await t.test("uses UTF-8 when the requested locale is unavailable", t => {

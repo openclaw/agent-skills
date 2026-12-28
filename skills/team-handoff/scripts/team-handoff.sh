@@ -61,7 +61,7 @@ ensure_profile() {
     bin="${CLOUDFLARED:-$(command -v cloudflared || true)}"
     [ -n "$bin" ] || { echo "cloudflared not found; install it or set OPENCLAW_HANDOFF_CLOUDFLARED" >&2; return 2; }
   fi
-  node "$handoff_helper" profile "$config" "$URL" "$(ws_url)" "$bin" || return 2
+  printf '%s' "$bin" | node "$handoff_helper" profile "$config" "$URL" "$(ws_url)" || return 2
 }
 
 remote_word() {
@@ -90,16 +90,17 @@ remote_cli_word() {
 message_charset() {
   local setting="${LC_ALL:-${LC_CTYPE:-${LANG:-C}}}" info charset candidate
   case "${PYTHONUTF8:-}:$setting" in 1:*|:C|:POSIX) printf 'UTF-8'; return ;; esac
+  info="$(locale charmap 2>&1)" || { echo "Cannot determine the message encoding. Install locale or use PYTHONUTF8=1." >&2; return 1; }
+  charset="${info##*$'\n'}"
+  if [ "$info" != "$charset" ]; then
+    case "$charset" in ASCII|US-ASCII|ANSI_X3.4-1968) setting=C ;; esac
+  fi
+  case "${PYTHONUTF8:-}:$setting" in :C|:POSIX) printf 'UTF-8'; return ;; esac
   if [[ -z "${LC_ALL:-}" && "${PYTHONCOERCECLOCALE:-}" != 0 && ( "$setting" = C || "$setting" = POSIX ) ]]; then
     for candidate in C.UTF-8 C.utf8 UTF-8; do
       info="$(LC_ALL="$candidate" locale charmap 2>&1)" || continue
       case "$info" in UTF-8|UTF8|utf8) printf 'UTF-8'; return ;; esac
     done
-  fi
-  info="$(locale charmap 2>&1)" || { echo "Cannot determine the message encoding. Install locale or use PYTHONUTF8=1." >&2; return 1; }
-  charset="${info##*$'\n'}"
-  if [ "$info" != "$charset" ] && [ "${PYTHONUTF8:-}" != 0 ]; then
-    case "$charset" in ASCII|US-ASCII|ANSI_X3.4-1968) charset=UTF-8 ;; esac
   fi
   printf '%s' "$charset"
 }

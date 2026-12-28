@@ -22,9 +22,10 @@ function publishProfile(file, path) {
   }
 }
 
-function profile([path, url, ws, executable]) {
-  if (executable) {
-    const binary = realpathSync(executable);
+function profile([path, url, ws]) {
+  const executable = readFileSync(0);
+  if (executable.length) {
+    const binary = realpathSync.native(executable);
     const config = {
       secrets: { providers: { "cloudflare-access": {
         source: "exec", command: binary, args: ["access", "token", "-app=" + url],
