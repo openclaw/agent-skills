@@ -3006,6 +3006,25 @@ class AutoreviewAuthFallbackTests(unittest.TestCase):
                         self.repo, "/codex", self.root, auth_flags=auth_flags,
                     ))
                 probe.assert_called_once()
+            permitted_both_policy = AUTOREVIEW.CodexSystemAuthPolicy(
+                False, False, api_login_allowed=True,
+                chatgpt_login_allowed=True,
+            )
+            with self.subTest(account=account, policy="permitted-both"), \
+                    mock.patch.object(
+                        AUTOREVIEW, "codex_system_auth_policy",
+                        return_value=permitted_both_policy,
+                    ), mock.patch.object(
+                        AUTOREVIEW, "run_auth_status_probe",
+                        return_value=subprocess.CompletedProcess(
+                            [], 1, "", "Not logged in\n",
+                        ),
+                    ) as probe:
+                self.assertTrue(AUTOREVIEW.codex_subscription_login_missing(
+                    self.repo, "/codex", self.root,
+                    auth_flags=("-c", 'forced_login_method="chatgpt"'),
+                ))
+            probe.assert_called_once()
             conflicting_policy = AUTOREVIEW.CodexSystemAuthPolicy(
                 False, False, api_login_allowed=False,
             )
@@ -3202,6 +3221,18 @@ class AutoreviewAuthFallbackTests(unittest.TestCase):
                 AUTOREVIEW.codex_system_auth_policy(),
                 AUTOREVIEW.CodexSystemAuthPolicy(
                     False, True, api_login_allowed=False,
+                    chatgpt_login_allowed=True,
+                ),
+            )
+            system_requirements.write_text(
+                'allowed_login_methods = ["api", "chatgpt"]\n',
+                encoding="utf-8",
+            )
+            self.assertEqual(
+                AUTOREVIEW.codex_system_auth_policy(),
+                AUTOREVIEW.CodexSystemAuthPolicy(
+                    False, True, api_login_allowed=True,
+                    chatgpt_login_allowed=True,
                 ),
             )
             system_requirements.write_text(
@@ -3723,6 +3754,7 @@ class AutoreviewAuthFallbackTests(unittest.TestCase):
             ))
         system_api = AUTOREVIEW.CodexSystemAuthPolicy(
             False, False, api_login_allowed=True,
+            chatgpt_login_allowed=False,
         )
         with mock.patch.object(
             AUTOREVIEW, "codex_system_auth_policy", return_value=system_api,
@@ -3912,6 +3944,7 @@ class AutoreviewAuthFallbackTests(unittest.TestCase):
         environment_key: str | None = None,
         policy_unavailable: bool = False,
         managed_provider_owns_auth: bool = False,
+        managed_chatgpt_allowed: bool | None = None,
         probe_auth_error: bool = False, probe_auth_unavailable: bool = False,
         symlink_auth: bool = False,
     ):
@@ -4027,6 +4060,7 @@ class AutoreviewAuthFallbackTests(unittest.TestCase):
                             False,
                             managed_provider_owns_auth,
                             api_login_allowed=managed_api_allowed,
+                            chatgpt_login_allowed=managed_chatgpt_allowed,
                         )
                     ),
                 ), \
@@ -4042,14 +4076,17 @@ class AutoreviewAuthFallbackTests(unittest.TestCase):
                 output = str(exc)
             except OSError as exc:
                 output = exc
-            unstageable_auth_path = (
-                AUTOREVIEW.codex_file_auth_path_present(self.repo)
-                and AUTOREVIEW.codex_file_auth_source(self.repo) is None
-            )
-            expected_probe_calls = int(
-                not explicit and not probe_auth_error and not probe_auth_unavailable
-                and not unstageable_auth_path
-            )
+            if symlink_auth:
+                expected_probe_calls = 0
+            else:
+                unstageable_auth_path = (
+                    AUTOREVIEW.codex_file_auth_path_present(self.repo)
+                    and AUTOREVIEW.codex_file_auth_source(self.repo) is None
+                )
+                expected_probe_calls = int(
+                    not explicit and not probe_auth_error and not probe_auth_unavailable
+                    and not unstageable_auth_path
+                )
             self.assertEqual(probe.call_count, expected_probe_calls)
             if probe.call_count:
                 self.assertEqual(probe.call_args.args[0], self.repo)
@@ -4099,6 +4136,20 @@ class AutoreviewAuthFallbackTests(unittest.TestCase):
     def test_missing_login_selects_fallback_before_file_auth_prerequisite(self) -> None:
         commands, notice, output = self.run_codex_attempts(
             [], login_missing=True, file_auth_error=True,
+        )
+        self.assertEqual(output, "clean")
+        self.assertEqual(len(commands), 1)
+        self.assertIn('model_provider="review_api"', commands[0])
+        self.assertEqual(
+            notice,
+            "codex auth: no subscription login; using configured provider review_api\n",
+        )
+
+    def test_permitted_chatgpt_login_selects_fallback_before_file_setup(self) -> None:
+        commands, notice, output = self.run_codex_attempts(
+            [], login_missing=True, file_auth_error=True,
+            forced_login_method="chatgpt", managed_api_allowed=True,
+            managed_chatgpt_allowed=True,
         )
         self.assertEqual(output, "clean")
         self.assertEqual(len(commands), 1)

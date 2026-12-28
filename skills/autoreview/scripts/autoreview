@@ -5985,6 +5985,7 @@ class CodexSystemAuthPolicy(NamedTuple):
     managed_credential_store: str | None = None
     api_login_allowed: bool | None = None
     nonfile_credential_store: bool = False
+    chatgpt_login_allowed: bool | None = None
 
 
 def codex_windows_program_data_path() -> Path:
@@ -6243,6 +6244,7 @@ def codex_system_auth_policy() -> CodexSystemAuthPolicy | None:
     provider_may_own_auth = False
     managed_credential_store: str | None = None
     api_login_allowed: bool | None = None
+    chatgpt_login_allowed: bool | None = None
     nonfile_credential_store = False
     for config, managed in configs:
         features = config.get("features")
@@ -6279,6 +6281,7 @@ def codex_system_auth_policy() -> CodexSystemAuthPolicy | None:
             ):
                 return None
             api_login_allowed = "api" in allowed_login_methods
+            chatgpt_login_allowed = "chatgpt" in allowed_login_methods
         forced_login_method = config.get("forced_login_method")
         if forced_login_method is not None:
             if (
@@ -6287,6 +6290,7 @@ def codex_system_auth_policy() -> CodexSystemAuthPolicy | None:
             ):
                 return None
             api_login_allowed = forced_login_method == "api"
+            chatgpt_login_allowed = forced_login_method == "chatgpt"
         provider_may_own_auth = provider_may_own_auth or any(
             key in config for key in ("profile", "profiles")
         )
@@ -6296,6 +6300,7 @@ def codex_system_auth_policy() -> CodexSystemAuthPolicy | None:
         managed_credential_store,
         api_login_allowed,
         nonfile_credential_store,
+        chatgpt_login_allowed,
     )
 
 
@@ -7383,16 +7388,18 @@ def codex_login_probe_is_local_only(
     if not isinstance(auth, dict):
         return False
     api_login_allowed = policy.api_login_allowed
+    chatgpt_login_allowed = policy.chatgpt_login_allowed
     for index, flag in enumerate(auth_flags[:-1]):
         if flag != "-c":
             continue
         key, separator, value = auth_flags[index + 1].partition("=")
         if separator and key.strip() == "forced_login_method":
             operator_allows_api = value.strip().strip('"\'') == "api"
-            if (
-                api_login_allowed is not None
-                and operator_allows_api != api_login_allowed
-            ):
+            operator_allowed = (
+                api_login_allowed if operator_allows_api
+                else chatgpt_login_allowed
+            )
+            if operator_allowed is False:
                 return False
             api_login_allowed = operator_allows_api
     api_login_prohibited = api_login_allowed is False
@@ -7485,10 +7492,11 @@ def codex_environment_auth_present(
             forced_login_method = value.strip().strip('"\'')
     if forced_login_method is not None:
         operator_allows_api = forced_login_method == "api"
-        if (
-            system_policy.api_login_allowed is not None
-            and operator_allows_api != system_policy.api_login_allowed
-        ):
+        operator_allowed = (
+            system_policy.api_login_allowed if operator_allows_api
+            else system_policy.chatgpt_login_allowed
+        )
+        if operator_allowed is False:
             return True
         return operator_allows_api and has_codex_api_key
     return has_codex_api_key and system_policy.api_login_allowed is not False
