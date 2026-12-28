@@ -2899,7 +2899,13 @@ class AutoreviewAuthFallbackTests(unittest.TestCase):
 
     def test_system_config_controls_probe_backend_and_provider_eligibility(self) -> None:
         system_config = self.root / "system-config.toml"
-        with mock.patch.object(AUTOREVIEW, "codex_system_config_path", return_value=system_config):
+        legacy_config = self.root / "managed-config.toml"
+        with (
+            mock.patch.object(AUTOREVIEW, "codex_system_config_path", return_value=system_config),
+            mock.patch.object(
+                AUTOREVIEW, "codex_legacy_managed_config_path", return_value=legacy_config,
+            ),
+        ):
             self.assertEqual(
                 AUTOREVIEW.codex_system_auth_policy(),
                 AUTOREVIEW.CodexSystemAuthPolicy(os.name == "nt", False),
@@ -2935,6 +2941,25 @@ class AutoreviewAuthFallbackTests(unittest.TestCase):
                 self.assertTrue(AUTOREVIEW.codex_environment_auth_present(
                     self.repo, "/codex", env={},
                 ))
+            legacy_config.write_text(
+                'model_provider = "openai"\n'
+                "[features]\n"
+                "secret_auth_storage = true\n",
+                encoding="utf-8",
+            )
+            self.assertEqual(
+                AUTOREVIEW.codex_system_auth_policy(),
+                AUTOREVIEW.CodexSystemAuthPolicy(True, False),
+            )
+            legacy_config.write_text(
+                'model_provider = "gateway"\n',
+                encoding="utf-8",
+            )
+            self.assertEqual(
+                AUTOREVIEW.codex_system_auth_policy(),
+                AUTOREVIEW.CodexSystemAuthPolicy(False, True),
+            )
+            legacy_config.unlink()
             system_config.write_text("invalid TOML [", encoding="utf-8")
             self.assertIsNone(AUTOREVIEW.codex_system_auth_policy())
             self.assertFalse(AUTOREVIEW.codex_subscription_login_missing(
@@ -3892,6 +3917,61 @@ output_path.write_text("clean", encoding="utf-8")
         self.assertEqual(
             (self.home / "keyring-trace").read_text(encoding="utf-8").splitlines(),
             ["login:direct:True", "exec:direct:True"],
+        )
+
+    def test_probe_and_reviewer_use_staged_file_account_over_system_keyring(self) -> None:
+        (self.home / "auth.json").write_text(
+            '{"OPENAI_API_KEY":"synthetic-file-account"}',
+            encoding="utf-8",
+        )
+        trace = self.root / "file-auth-trace"
+        binary = write_executable(
+            self.root / "codex-file-auth-fixture.py",
+            r'''#!/usr/bin/env python3
+import os
+from pathlib import Path
+import sys
+
+args = sys.argv[1:]
+home = Path(os.environ["CODEX_HOME"])
+flags = [args[index + 1] for index, value in enumerate(args[:-1]) if value == "-c"]
+stores = [value.split("=", 1)[1].strip('"') for value in flags
+          if value.startswith("cli_auth_credentials_store=")]
+store = stores[-1] if stores else "keyring"
+present = store == "file" and (home / "auth.json").is_file()
+kind = "login" if args[-2:] == ["login", "status"] else "exec"
+with Path(os.environ["AUTOREVIEW_FAKE_AUTH_TRACE"]).open("a", encoding="utf-8") as output:
+    output.write(f"{kind}:{store}:{present}\n")
+if kind == "login":
+    print("Logged in" if present else "Not logged in", file=sys.stderr)
+    raise SystemExit(0 if present else 1)
+if not present:
+    print("Not logged in", file=sys.stderr)
+    raise SystemExit(1)
+output_path = Path(args[args.index("--output-last-message") + 1])
+output_path.write_text("clean", encoding="utf-8")
+''',
+        )
+        with mock.patch.object(sys, "argv", [
+            "autoreview", "--no-web-search", "--codex-no-fallback",
+            "--codex-bin", str(binary), "--model", "proof-model",
+            "--engine-timeout-seconds", "30",
+        ]):
+            args = AUTOREVIEW.reviewer_args(AUTOREVIEW.parse_args())[0]
+        with (
+            mock.patch.dict(os.environ, {"AUTOREVIEW_FAKE_AUTH_TRACE": str(trace)}),
+            mock.patch.object(AUTOREVIEW, "ensure_codex_isolation_supported"),
+            mock.patch.object(
+                AUTOREVIEW,
+                "codex_system_auth_policy",
+                return_value=AUTOREVIEW.CodexSystemAuthPolicy(True, False),
+            ),
+        ):
+            output = AUTOREVIEW.run_codex(args, self.repo, "same review input")
+        self.assertEqual(output, "clean")
+        self.assertEqual(
+            trace.read_text(encoding="utf-8").splitlines(),
+            ["login:file:True", "exec:file:True"],
         )
 
     def test_login_probe_timeout_keeps_subscription_first(self) -> None:

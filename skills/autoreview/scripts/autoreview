@@ -6105,39 +6105,54 @@ def codex_system_config_path() -> Path | None:
     return codex_windows_program_data_path() / "OpenAI" / "Codex" / "config.toml"
 
 
+def codex_legacy_managed_config_path() -> Path | None:
+    return None if os.name == "nt" else Path("/etc/codex/managed_config.toml")
+
+
 def codex_system_auth_policy() -> CodexSystemAuthPolicy | None:
-    path = codex_system_config_path()
-    if path is None:
-        return None
-    try:
-        text = path.read_text(encoding="utf-8")
-    except FileNotFoundError:
-        config: dict[str, Any] = {}
-    except (OSError, UnicodeError):
-        return None
-    else:
+    paths = [codex_system_config_path(), codex_legacy_managed_config_path()]
+    configs: list[dict[str, Any]] = []
+    for path in paths:
+        if path is None:
+            continue
+        try:
+            text = path.read_text(encoding="utf-8")
+        except FileNotFoundError:
+            continue
+        except (OSError, UnicodeError):
+            return None
         import tomllib
 
         try:
-            parsed = tomllib.loads(text)
+            config = tomllib.loads(text)
         except ValueError:
             return None
-        if not isinstance(parsed, dict):
+        if not isinstance(config, dict):
             return None
-        config = parsed
-    features = config.get("features")
-    encrypted_keyring = features.get("secret_auth_storage") if isinstance(features, dict) else None
-    if encrypted_keyring is not None and not isinstance(encrypted_keyring, bool):
-        return None
-    provider = config.get("model_provider")
-    if provider is not None and not isinstance(provider, str):
-        return None
-    provider_may_own_auth = (
-        isinstance(provider, str) and provider != "openai"
-    ) or any(key in config for key in ("profile", "profiles"))
+        configs.append(config)
+    encrypted_keyring = os.name == "nt"
+    provider: str | None = None
+    provider_may_own_auth = False
+    for config in configs:
+        features = config.get("features")
+        configured_keyring = (
+            features.get("secret_auth_storage") if isinstance(features, dict) else None
+        )
+        if configured_keyring is not None and not isinstance(configured_keyring, bool):
+            return None
+        if isinstance(configured_keyring, bool):
+            encrypted_keyring = configured_keyring
+        configured_provider = config.get("model_provider")
+        if configured_provider is not None and not isinstance(configured_provider, str):
+            return None
+        if isinstance(configured_provider, str):
+            provider = configured_provider
+        provider_may_own_auth = provider_may_own_auth or any(
+            key in config for key in ("profile", "profiles")
+        )
     return CodexSystemAuthPolicy(
-        os.name == "nt" if encrypted_keyring is None else encrypted_keyring,
-        provider_may_own_auth,
+        encrypted_keyring,
+        provider_may_own_auth or (provider is not None and provider != "openai"),
     )
 
 
@@ -7524,9 +7539,14 @@ def run_codex(args: argparse.Namespace, repo: Path, prompt: str) -> str:
                 subscription_env["CODEX_HOME"] = str(
                     source_codex_home or runtime_codex_home
                 )
+                login_auth_flags = list(route[0])
+                if codex_file_auth_source(repo) is not None:
+                    login_auth_flags.extend([
+                        "-c", 'cli_auth_credentials_store="file"',
+                    ])
                 if codex_subscription_login_missing(
                     repo, codex_bin, temp_root, env=subscription_env,
-                    auth_flags=route[0],
+                    auth_flags=login_auth_flags,
                 ):
                     if auth_fallback is not None:
                         provider, route = auth_fallback
@@ -7536,7 +7556,8 @@ def run_codex(args: argparse.Namespace, repo: Path, prompt: str) -> str:
                             file=sys.stderr, flush=True,
                         )
                     elif not codex_environment_auth_present(
-                        repo, codex_bin, env=subscription_env, auth_flags=route.flags,
+                        repo, codex_bin, env=subscription_env,
+                        auth_flags=login_auth_flags,
                     ):
                         raise ReviewerUnavailable(
                             "codex engine unavailable: login status reported no login and no "
