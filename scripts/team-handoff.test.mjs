@@ -317,7 +317,7 @@ for (const track of tracks) {
       assert.deepEqual(calls(), []);
     });
 
-    await t.test("reads UTF-8 and honors the host's explicit C locale on a minimal PATH", t => {
+    await t.test("reads ordinary UTF-8 text on a minimal PATH", t => {
       const { bin, work, invoke, calls } = fixture(t, track);
       unlinkSync(join(bin, "locale"));
       unlinkSync(join(bin, "iconv"));
@@ -332,21 +332,42 @@ for (const track of tracks) {
         assert.equal(unknown.status, 1);
         assert.match(unknown.stderr, /Cannot determine the message encoding/);
       }
-      const asciiArgs = ["create", "--label", "text", "--message-file", "handoff notes.md", "--dry-run"];
-      for (const LC_ALL of ["C", "POSIX"]) {
+      assert.deepEqual(calls(), []);
+    });
+
+    await t.test("creates an ASCII handoff in the C locale without encoding tools", t => {
+      const { bin, work, invoke, calls } = fixture(t, track);
+      const locale = realpathSync(join(bin, "locale"));
+      unlinkSync(join(bin, "locale"));
+      unlinkSync(join(bin, "iconv"));
+      const args = ["create", "--label", "text", "--message-file", "handoff notes.md"];
+      for (const [LC_ALL, restoreLocale] of [["C", false], ["POSIX", false], ["C", true]]) {
+        if (restoreLocale) symlinkSync(locale, join(bin, "locale"));
         const env = { LC_ALL, PYTHONUTF8: "0" };
+        const before = calls().length;
         writeFileSync(join(work, "handoff notes.md"), "ascii");
-        const result = invoke(asciiArgs, {}, env);
-        if (process.platform === "darwin") {
-          assert.equal(result.status, 0, result.stderr);
-          assert.equal(JSON.parse(result.stdout).message, "ascii…");
+        const created = invoke(args, accepted, env);
+        assert.equal(created.status, 0, created.stderr);
+        assert.match(created.stdout, /key: agent:main:ff00-4100/);
+        assert.equal(calls().length, before + 1);
+        const request = calls().at(-1).args;
+        assert.deepEqual(request.slice(0, 3), ["gateway", "call", "sessions.create"]);
+        assert.deepEqual(JSON.parse(request.at(-1)), {
+          agentId: "main", label: "text", message: "ascii", projectId: "from-env",
+          worktree: true, worktreeBaseRef: "origin/main",
+        });
+        const preview = invoke([...args, "--dry-run"], {}, env);
+        if (track === "released" && process.platform === "linux") {
+          assert.equal(preview.status, 1);
+          assert.match(preview.stderr, /Unable to decode the command/);
         } else {
-          assert.equal(result.status, 1);
+          assert.equal(preview.status, 0, preview.stderr);
+          assert.equal(JSON.parse(preview.stdout).message, "ascii…");
         }
         writeFileSync(join(work, "handoff notes.md"), "café");
-        assert.equal(invoke(asciiArgs, {}, env).status, 1);
+        assert.equal(invoke(args, accepted, env).status, 1);
+        assert.equal(calls().length, before + 1);
       }
-      assert.deepEqual(calls(), []);
     });
 
     await t.test("expands home-relative executable paths in the SSH login shell", t => {

@@ -24,13 +24,15 @@ uses an SSH client locally and noninteractive `sudo` on the Gateway host.
 
 The launcher checks for Node.js before calling either route. Message files
 use the local character encoding reported by `locale charmap`. An explicit
-UTF-8 locale name also works when the `locale` utility is missing. On macOS,
-ASCII input in an explicit C or POSIX locale also works without locale tools.
+UTF-8 locale name also works when the `locale` utility is missing. ASCII
+handoffs in an explicit C or POSIX locale also work without locale tools.
 Other non-UTF-8 encodings require the POSIX `iconv` utility. The C and POSIX
 defaults use UTF-8, as does fallback to the C locale when the requested locale
 is unavailable. Existing `PYTHONUTF8=1` (force UTF-8) and `PYTHONUTF8=0` (use the
 locale) settings still apply. With only `LANG=C`, the launcher uses an
 available UTF-8 locale unless `PYTHONCOERCECLOCALE=0` disables coercion.
+Without the `locale` utility, the launcher cannot verify that a named UTF-8
+locale is installed. Use a valid locale name when forcing locale decoding.
 Commands never invoke a Python interpreter.
 
 In a legacy locale, the default follows Python 3.14, which the catalog
