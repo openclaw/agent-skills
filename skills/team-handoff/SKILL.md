@@ -41,9 +41,11 @@ The C and POSIX defaults use UTF-8, as does fallback to the C locale when
 the requested locale is unavailable. Existing `PYTHONUTF8=1` (force UTF-8) and `PYTHONUTF8=0` (use the
 locale) settings still apply. With only `LANG=C`, the launcher uses an
 available UTF-8 locale unless `PYTHONCOERCECLOCALE=0` disables coercion.
-A system without the `locale` utility needs it installed to read a legacy
-locale. It also cannot verify that a named UTF-8 locale is installed.
-Use a valid locale name when forcing locale decoding.
+Before upgrading an installation that reads legacy files, make sure the
+system has `locale`, or save the files as UTF-8 and use `PYTHONUTF8=1`.
+Keep the released Python helper for those files until either is possible.
+When the system utility is absent, the launcher also cannot verify that
+a named UTF-8 locale is installed. Use a valid locale name.
 Commands never invoke a Python interpreter.
 
 In a legacy locale, the default follows Python 3.14, which the catalog

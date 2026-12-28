@@ -199,6 +199,9 @@ for (const track of tracks) {
         for (const link of [join(directory, "handoff link"), "./handoff shortcut"]) {
           assert.deepEqual(invoke(args, {}, {}, [link, ...args]), { status, stdout, stderr });
         }
+        symlinkSync(relative(work, dirname(launcher)), join(work, "-ops"));
+        const hyphenated = invoke(args, {}, {}, ["--", "-ops/team-handoff.sh", ...args]);
+        assert.deepEqual(hyphenated, { status, stdout, stderr });
         unlinkSync(join(directory, "handoff link"));
         const dangling = invoke(args, {}, {}, ["./handoff shortcut", ...args]);
         assert.notEqual(dangling.status, 0);

@@ -175,7 +175,7 @@ case "$cmd" in
       exit 2
     fi
     launcher="${BASH_SOURCE[0]}"
-    [[ "$launcher" = */* ]] || launcher="./$launcher"
+    [[ "$launcher" = /* ]] || launcher="./$launcher"
     if [[ -L "$launcher" ]]; then
       launcher="$(printf '%s' "$launcher" | node -e '
         const fs = require("node:fs");
