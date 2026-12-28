@@ -8824,8 +8824,14 @@ os.execv(target, [str(target), *sys.argv[1:]])
                 json.loads(line)
                 for line in invocations.read_text(encoding="utf-8").splitlines()
             ]
-            self.assertEqual(len(run_invocations), len(probe_invocations) + 2)
+            self.assertEqual(len(run_invocations), len(probe_invocations) + 3)
             self.assertEqual(run_invocations[0]["argv"], ["--version"])
+            self.assertEqual(run_invocations[-3]["argv"], [
+                "-c",
+                'cli_auth_credentials_store="file"',
+                "app-server",
+                "--print-startup-config",
+            ])
             self.assertEqual(run_invocations[-2]["argv"], [
                 "-c",
                 'cli_auth_credentials_store="file"',
@@ -8866,10 +8872,11 @@ os.execv(target, [str(target), *sys.argv[1:]])
                     normalized_runtime_env(probe_invocations[0]),
                     normalized_runtime_env(invocation),
                 )
-            login_env = run_invocations[-2]["env"]
-            self.assertIsInstance(login_env, dict)
-            self.assertEqual(login_env["CODEX_HOME"], str(source_home))
-            self.assertIsNone(login_env["XDG_CACHE_HOME"])
+            for source_policy_invocation in run_invocations[-3:-1]:
+                source_policy_env = source_policy_invocation["env"]
+                self.assertIsInstance(source_policy_env, dict)
+                self.assertEqual(source_policy_env["CODEX_HOME"], str(source_home))
+                self.assertIsNone(source_policy_env["XDG_CACHE_HOME"])
 
     @unittest.skipIf(os.name == "nt", "the fake executable is POSIX-only")
     def test_dry_run_flag_exits_zero_when_bundle_and_engine_resolve(self) -> None:
