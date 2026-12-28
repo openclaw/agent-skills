@@ -22,6 +22,12 @@ Bash, Node.js, OpenClaw CLI and profile. Native Windows shells are unsupported.
 The profile route uses the OpenClaw CLI and `cloudflared`. The SSH route
 uses an SSH client locally and noninteractive `sudo` on the Gateway host.
 
+The launcher checks for Node.js before calling either route. Message files
+use the local character encoding reported by `locale charmap`. Non-UTF-8
+locales require the POSIX `iconv` utility. The C and POSIX defaults use
+UTF-8. Existing `PYTHONUTF8=1` (force UTF-8) and `PYTHONUTF8=0` (use the
+locale) settings still apply. Commands never invoke a Python interpreter.
+
 ## Setup (once per machine)
 
 Omit optional flags to use configured defaults. Explicit options require
@@ -114,6 +120,9 @@ service user (`OPENCLAW_HANDOFF_SSH_HOST`, `OPENCLAW_HANDOFF_REMOTE_CLI`,
 `OPENCLAW_HANDOFF_REMOTE_USER`). The session is then owned by the operator
 identity, not the human. Use only when the human asks for it; never change
 Gateway config or restart anything from this path.
+
+A remote CLI path beginning with `~/` resolves in the SSH login user's
+home before `sudo` switches to the service user.
 
 ## Don'ts
 

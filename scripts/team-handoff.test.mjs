@@ -2,12 +2,12 @@ import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import {
   copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync,
-  statSync, symlinkSync, writeFileSync,
+  statSync, symlinkSync, unlinkSync, writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, dirname, join } from "node:path";
 import test from "node:test";
-import { fileURLToPath } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 
 const installer = fileURLToPath(new URL("./install-skills.cjs", import.meta.url));
 const reference = process.env.TEAM_HANDOFF_TEST_REFERENCE;
@@ -32,7 +32,8 @@ function fixture(t, track, mode = "copy") {
   const home = join(root, "home");
   for (const dir of [bin, work, home]) mkdirSync(dir);
   symlinkSync(process.execPath, join(bin, "node"));
-  for (const file of ["/bin/bash", "/bin/cat", "/bin/mkdir", "/usr/bin/env", "/usr/bin/dirname", "/usr/bin/sed"]) {
+  for (const file of ["/bin/bash", "/bin/cat", "/bin/mkdir", "/usr/bin/env", "/usr/bin/dirname",
+    "/usr/bin/sed", "/usr/bin/locale", "/usr/bin/iconv"]) {
     const tool = basename(file);
     const fallback = join("/bin", tool);
     symlinkSync(existsSync(file) ? file : fallback, join(bin, tool));
@@ -67,10 +68,16 @@ function fixture(t, track, mode = "copy") {
     "  state: OPENCLAW_STATE_DIR, config: OPENCLAW_CONFIG_PATH,",
     "  overrides: [OPENCLAW_GATEWAY_URL, OPENCLAW_GATEWAY_TOKEN, OPENCLAW_GATEWAY_PASSWORD].filter(Boolean) };",
     "fs.appendFileSync(process.env.FIXTURE_RECORD, JSON.stringify(entry) + '\\n');",
+    "if (viaSsh && process.env.FIXTURE_PARSE_SSH) {",
+    "  const result = require('node:child_process').spawnSync('/bin/sh', ['-c', entry.args.at(-1)],",
+    "    { input: entry.input, encoding: 'utf8', env: process.env, timeout: 5000 });",
+    "  process.stdout.write(result.stdout); process.stderr.write(result.stderr); process.exit(result.status ?? 1);",
+    "}",
     "console.log(process.env.FIXTURE_RESPONSE);",
     "process.exitCode = Number(process.env.FIXTURE_EXIT);",
   ].join("\n"), { mode: 0o700 });
   symlinkSync(cli, join(bin, "ssh"));
+  symlinkSync(cli, join(bin, "sudo"));
   const binary = join(bin, "cloudflared fixture");
   writeFileSync(binary, "#!/bin/sh\nexit 99\n", { mode: 0o700 });
   symlinkSync(binary, join(bin, "cloudflared"));
@@ -98,7 +105,19 @@ function fixture(t, track, mode = "copy") {
   function calls() {
     return existsSync(record) ? readFileSync(record, "utf8").trimEnd().split("\n").map(line => JSON.parse(line)) : [];
   }
-  return { root, home, bin, binary: realpathSync(binary), profile, config, invoke, calls };
+  return { root, home, bin, work, binary: realpathSync(binary), profile, config, invoke, calls };
+}
+
+function latin1Locale(root) {
+  const locales = run("/usr/bin/locale", ["-a"]).stdout.split(/\s+/);
+  const installed = locales.find(name => /iso-?8859-1$/i.test(name));
+  if (installed) return { LC_ALL: installed };
+  if (!existsSync("/usr/share/i18n/locales/en_US") || !existsSync("/usr/bin/localedef")) return;
+  const directory = join(root, "locales");
+  mkdirSync(directory);
+  const built = run("/usr/bin/localedef", ["-i", "en_US", "-f", "ISO-8859-1", join(directory, "en_US.latin1")]);
+  assert.equal(built.status, 0, built.stderr);
+  return { LOCPATH: directory, LC_ALL: "en_US.latin1" };
 }
 
 const create = ["create", "--label", "Tést / Fix!", "--message-file", "handoff notes.md"];
@@ -209,16 +228,104 @@ for (const track of tracks) {
       assert.equal(calls().length, 5);
     });
 
+    await t.test("reads a message using a genuine Latin-1 locale", t => {
+      const { root, work, invoke } = fixture(t, track);
+      const locale = latin1Locale(root);
+      if (!locale) return t.skip("no available or buildable Latin-1 locale");
+      writeFileSync(join(work, "handoff notes.md"), Buffer.from("caf\u00e9\r\n\u0080", "latin1"));
+      const result = invoke([...create, "--dry-run"], {}, { ...locale, PYTHONUTF8: "0" });
+      assert.equal(result.status, 0, result.stderr);
+      assert.equal(JSON.parse(result.stdout).message, "caf\u00e9\n\u0080…");
+      if (track === "candidate") {
+        const automatic = invoke([...create, "--dry-run"], {}, locale);
+        assert.equal(automatic.status, 0, automatic.stderr);
+        assert.equal(JSON.parse(automatic.stdout).message, "caf\u00e9\n\u0080…");
+      }
+    });
+
     if (track === "candidate") {
-      await t.test("passes session identifiers as JSON strings and the remote CLI as one word", t => {
-        const { invoke, calls } = fixture(t, track);
+      await t.test("a POSIX shell passes remote home-relative and absolute executables as one argument", t => {
+        const { home, invoke, calls } = fixture(t, track);
         const id = 'session "one"';
-        const remoteCli = "/opt/Operator's Tools/openclaw";
-        assert.equal(invoke(["archive", key, id, "--via", "ssh"], { ok: true },
-          { OPENCLAW_HANDOFF_REMOTE_CLI: remoteCli }).status, 0);
-        const [call] = calls();
-        assert.deepEqual(JSON.parse(call.input), { key, expectedSessionId: id, archived: true });
-        assert.ok(call.args.at(-1).includes("'/opt/Operator'\\''s Tools/openclaw' gateway call"), call.args.at(-1));
+        for (const cli of ["~/Operator's Tools/openclaw", "/opt/Operator's Tools/openclaw"]) {
+          const result = invoke(["archive", key, id, "--via", "ssh"], { ok: true },
+            { OPENCLAW_HANDOFF_REMOTE_CLI: cli, FIXTURE_PARSE_SSH: "1" });
+          assert.deepEqual(result, { status: 0, stdout: "archived\n", stderr: "" });
+          const [ssh, sudo] = calls().slice(-2);
+          assert.deepEqual(JSON.parse(ssh.input), { key, expectedSessionId: id, archived: true });
+          assert.deepEqual(sudo.args, ["-n", "-u", "openclaw", "-H", cli.replace(/^~/, home), "gateway",
+            "call", "sessions.patch", "--json", "--timeout", "120000", "--params", ssh.input]);
+        }
+      });
+
+      await t.test("missing Node stops both routes before profile setup or a call", t => {
+        const { bin, profile, invoke, calls } = fixture(t, track);
+        unlinkSync(join(bin, "node"));
+        for (const via of ["profile", "ssh"]) {
+          const result = invoke(["probe", "--via", via]);
+          assert.equal(result.status, 2);
+          assert.match(result.stderr, /requires Node.js 22.*local Bash PATH/);
+        }
+        assert.equal(existsSync(profile), false);
+        assert.deepEqual(calls(), []);
+      });
+
+      await t.test("reports an undecodable message file before contacting the Gateway", t => {
+        const { work, invoke, calls } = fixture(t, track);
+        writeFileSync(join(work, "handoff notes.md"), Buffer.from([0xff]));
+        const result = invoke(create, {}, { PYTHONUTF8: "1" });
+        assert.equal(result.status, 1);
+        assert.match(result.stderr, /handoff notes\.md.*save the file as UTF-8/);
+        assert.deepEqual(calls(), []);
+      });
+
+      await t.test("creates a private profile on a filesystem without hard links", t => {
+        const { root, config, invoke, calls } = fixture(t, track);
+        const preload = join(root, "no-hard-links.mjs");
+        writeFileSync(preload, [
+          "import fs from 'node:fs'; import { syncBuiltinESMExports } from 'node:module';",
+          "fs.linkSync = (_, dest) => {",
+          "  if (process.env.FIXTURE_RACING_PROFILE) fs.writeFileSync(dest, '{}', {flag: 'wx', mode: 0o600});",
+          "  throw Object.assign(new Error('unsupported'), { code: 'ENOSYS' });",
+          "};",
+          "syncBuiltinESMExports();",
+        ].join("\n"));
+        const options = { NODE_OPTIONS: "--import=" + pathToFileURL(preload).href };
+        const result = invoke(["probe"], {}, options);
+        assert.equal(result.status, 0, result.stderr);
+        assert.equal(statSync(config).mode & 0o777, 0o600);
+        assert.equal(JSON.parse(readFileSync(config, "utf8")).gateway.remote.url, target.replace("https:", "wss:"));
+        assert.equal(calls().length, 1);
+        const other = fixture(t, track);
+        const refused = other.invoke(["probe"], {}, { ...options, FIXTURE_RACING_PROFILE: "1" });
+        assert.equal(refused.status, 1);
+        assert.match(refused.stderr, /move it aside/);
+        assert.equal(readFileSync(other.config, "utf8"), "{}");
+        assert.equal(other.calls().length, 0);
+      });
+
+      await t.test("uses an existing v0.12.0 profile without regenerating it", t => {
+        const { binary, profile, config, invoke, calls } = fixture(t, track);
+        mkdirSync(profile);
+        if (reference) {
+          const released = fixture(t, "released");
+          assert.equal(released.invoke(["probe"]).status, 0);
+          copyFileSync(released.config, config);
+        } else {
+          const provider = { source: "exec", command: binary, args: ["access", "token", "-app=" + target],
+            jsonOnly: false, passEnv: ["HOME"], trustedDirs: [dirname(binary)] };
+          const remote = { url: target.replace("https:", "wss:"), edgeAuth: {
+            "Cf-Access-Token": { source: "exec", provider: "cloudflare-access", id: "token" },
+          } };
+          writeFileSync(config, JSON.stringify({ secrets: { providers: { "cloudflare-access": provider } },
+            gateway: { mode: "remote", remote } }, null, 2), { mode: 0o600 });
+        }
+        const before = readFileSync(config);
+        const result = invoke(["probe"], {}, { OPENCLAW_HANDOFF_CLOUDFLARED: "/missing" });
+        assert.deepEqual(result, { status: 0, stdout: "ok\n", stderr: "" });
+        assert.deepEqual(readFileSync(config), before);
+        assert.equal(statSync(config).mode & 0o777, 0o600);
+        assert.equal(calls()[0].config, config);
       });
     }
   });

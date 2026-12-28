@@ -69,6 +69,13 @@ remote_word() {
   printf "'%s'" "${1//$quote/$escaped}"
 }
 
+remote_cli_word() {
+  case "$1" in
+    "~/"*) printf '"$HOME"/'; remote_word "${1#\~/}" ;;
+    *) remote_word "$1" ;;
+  esac
+}
+
 gateway_call() {
   local via="$1" method="$2" params="$3"
   case "$via" in
@@ -85,7 +92,7 @@ gateway_call() {
     ssh)
       [ -n "$SSH_HOST" ] || { echo "OPENCLAW_HANDOFF_SSH_HOST is not set; the SSH fallback is opt-in" >&2; return 2; }
       # The payload travels on stdin and stays in the remote shell's memory; no shared temp file.
-      printf '%s' "$params" | ssh -o BatchMode=yes -- "$SSH_HOST" "params=\$(cat); sudo -n -u $(remote_word "$REMOTE_USER") -H $(remote_word "$REMOTE_CLI") gateway call $method --json --timeout 120000 --params \"\$params\" 2>&1"
+      printf '%s' "$params" | ssh -o BatchMode=yes -- "$SSH_HOST" "params=\$(cat); sudo -n -u $(remote_word "$REMOTE_USER") -H $(remote_cli_word "$REMOTE_CLI") gateway call $method --json --timeout 120000 --params \"\$params\" 2>&1"
       ;;
     *) echo "unknown --via $via" >&2; return 2 ;;
   esac
@@ -118,6 +125,15 @@ while [ $# -gt 0 ]; do
        positional+=("$1"); shift ;;
   esac
 done
+
+case "$cmd" in
+  probe|create|status|archive)
+    if ! command -v node >/dev/null || ! node -e 'process.exit(Number(process.versions.node.split(".")[0]) >= 22 ? 0 : 1)'; then
+      echo "Team Handoff requires Node.js 22 or newer. Install Node.js on the local Bash PATH and retry." >&2
+      exit 2
+    fi
+    ;;
+esac
 
 case "$cmd" in
   probe)

@@ -1,6 +1,8 @@
 import {
-  chmodSync, linkSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync,
+  chmodSync, constants, copyFileSync, linkSync, mkdirSync, mkdtempSync, readFileSync, realpathSync,
+  rmSync, writeFileSync,
 } from "node:fs";
+import { execFileSync } from "node:child_process";
 import { dirname, join } from "node:path";
 
 function json(value, indent = 0) {
@@ -9,6 +11,15 @@ function json(value, indent = 0) {
     text = text.replace(/"(?:\\.|[^"\\])*"|[,:]/g, token => token.length === 1 ? token + " " : token);
   }
   return text.replace(/[\u007f-\uffff]/g, char => "\\u" + char.charCodeAt(0).toString(16).padStart(4, "0"));
+}
+
+function publishProfile(file, path) {
+  try {
+    linkSync(file, path);
+  } catch (error) {
+    if (!["ENOSYS", "ENOTSUP", "EOPNOTSUPP", "EPERM", "EMLINK"].includes(error.code)) throw error;
+    copyFileSync(file, path, constants.COPYFILE_EXCL);
+  }
 }
 
 function profile([path, url, ws, executable]) {
@@ -31,7 +42,7 @@ function profile([path, url, ws, executable]) {
       writeFileSync(file, json(config, 2), { mode: 0o600 });
       chmodSync(file, 0o600);
       try {
-        linkSync(file, path);
+        publishProfile(file, path);
         console.error("wrote " + path);
         return;
       } catch (error) {
@@ -62,9 +73,27 @@ function prefix(text, length) {
   return prefix;
 }
 
+function readMessage(path) {
+  const bytes = readFileSync(path);
+  const locale = process.env.LC_ALL || process.env.LC_CTYPE || process.env.LANG || "C";
+  const utf8 = process.env.PYTHONUTF8 === "1" ||
+    (process.env.PYTHONUTF8 !== "0" && (locale === "C" || locale === "POSIX"));
+  let charset = "UTF-8";
+  try {
+    if (!utf8) {
+      charset = execFileSync("locale", ["charmap"], { encoding: "ascii", stdio: ["ignore", "pipe", "pipe"] }).trim();
+    }
+    const decoded = /^utf-?8$/i.test(charset) ? bytes : execFileSync("iconv", ["-f", charset, "-t", "UTF-8"], {
+      input: bytes, stdio: ["pipe", "pipe", "pipe"], maxBuffer: Math.max(1024 * 1024, 4 * bytes.length + 16),
+    });
+    return new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(decoded).replace(/\r\n?/g, "\n");
+  } catch {
+    throw new Error("Cannot read " + path + " in " + charset + ". Check the local locale and iconv tools or save the file as UTF-8 and run with PYTHONUTF8=1.");
+  }
+}
+
 function createParams([agentId, projectId, label, name, base, path, dry]) {
-  const message = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true })
-    .decode(readFileSync(path)).replace(/\r\n?/g, "\n");
+  const message = readMessage(path);
   const params = { agentId, label, message, projectId, worktree: true, worktreeBaseRef: base };
   if (name) params.worktreeName = name;
   if (dry === "1") params.message = prefix(message, 80) + "…";
