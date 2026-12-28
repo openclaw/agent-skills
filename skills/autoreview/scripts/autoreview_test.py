@@ -2941,6 +2941,12 @@ class AutoreviewAuthFallbackTests(unittest.TestCase):
                 self.repo, "/codex", self.root, env={},
             ))
 
+    @unittest.skipUnless(os.name == "nt", "Windows known-folder behavior")
+    def test_system_config_path_ignores_program_data_environment(self) -> None:
+        expected = AUTOREVIEW.codex_system_config_path()
+        with mock.patch.dict(os.environ, {"ProgramData": str(self.root)}):
+            self.assertEqual(AUTOREVIEW.codex_system_config_path(), expected)
+
     def test_login_probe_drops_checkout_path_and_startup_hooks(self) -> None:
         checkout_bin = self.repo / "bin"
         checkout_bin.mkdir()

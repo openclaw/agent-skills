@@ -6057,11 +6057,52 @@ class CodexSystemAuthPolicy(NamedTuple):
     provider_may_own_auth: bool
 
 
+def codex_windows_program_data_path() -> Path:
+    import ctypes
+    from ctypes import wintypes
+
+    class Guid(ctypes.Structure):
+        _fields_ = [
+            ("data1", wintypes.DWORD),
+            ("data2", wintypes.WORD),
+            ("data3", wintypes.WORD),
+            ("data4", ctypes.c_ubyte * 8),
+        ]
+
+    folder_id = Guid(
+        0x62AB5D82,
+        0xFDC1,
+        0x4DC3,
+        (ctypes.c_ubyte * 8)(0xA9, 0xDD, 0x07, 0x0D, 0x1D, 0x49, 0x5D, 0x97),
+    )
+    path_pointer = ctypes.c_void_p()
+    shell32 = ctypes.WinDLL("shell32", use_last_error=True)
+    shell32.SHGetKnownFolderPath.argtypes = [
+        ctypes.POINTER(Guid),
+        wintypes.DWORD,
+        wintypes.HANDLE,
+        ctypes.POINTER(ctypes.c_void_p),
+    ]
+    shell32.SHGetKnownFolderPath.restype = ctypes.c_long
+    result = shell32.SHGetKnownFolderPath(
+        ctypes.byref(folder_id), 0, None, ctypes.byref(path_pointer)
+    )
+    if result != 0 or not path_pointer.value:
+        return Path(r"C:\ProgramData")
+    try:
+        path = Path(ctypes.wstring_at(path_pointer.value))
+    finally:
+        ole32 = ctypes.WinDLL("ole32", use_last_error=True)
+        ole32.CoTaskMemFree.argtypes = [ctypes.c_void_p]
+        ole32.CoTaskMemFree.restype = None
+        ole32.CoTaskMemFree(path_pointer)
+    return path if path.is_absolute() else Path(r"C:\ProgramData")
+
+
 def codex_system_config_path() -> Path | None:
     if os.name != "nt":
         return Path("/etc/codex/config.toml")
-    program_data = Path(os.environ.get("ProgramData", r"C:\ProgramData"))
-    return program_data / "OpenAI" / "Codex" / "config.toml" if program_data.is_absolute() else None
+    return codex_windows_program_data_path() / "OpenAI" / "Codex" / "config.toml"
 
 
 def codex_system_auth_policy() -> CodexSystemAuthPolicy | None:
