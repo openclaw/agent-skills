@@ -327,7 +327,6 @@ for (const track of tracks) {
       );
       if (process.platform === "linux") cases.push(
         { encoding: "TIS-620", base: "th_TH", bytes: "80a1", text: "\u0080\u0e01", bad: "a0" },
-        // The stock Linux catalogs do not select CP1252, but localedef does.
         { encoding: "CP1252", base: "en_US", bytes: "80", text: "\u20ac", bad: "81" },
       );
       for (const sample of cases) await t.test(sample.encoding, t => {
@@ -516,7 +515,7 @@ for (const track of tracks) {
         const preview = invoke([], {}, { LC_ALL: "C.UTF-8", PYTHONUTF8: "1" }, ["-c",
           "label=$(printf 'caf\\351'); exec /bin/bash \"$1\" create --label \"$label\" --message-file 'handoff notes.md' --dry-run",
           "invalid-label", launcher]);
-        if (track === "released" || process.platform === "darwin") {
+        if (track === "released") {
           assert.equal(preview.status, 0, preview.stderr);
           assert.equal(JSON.parse(preview.stdout).label, "caf\udce9");
         } else {
@@ -549,7 +548,6 @@ for (const track of tracks) {
         assert.equal(invoke(args, {}, { LC_ALL, PYTHONUTF8: "0" }).status, 1);
       }
       if (process.platform === "darwin" && track === "candidate") {
-        // A real ASCII locale can report exactly the same charmap as fallback to C.
         assert.equal(invoke(args, {}, { LC_ALL: "en_US.US-ASCII" }).status, 1);
       }
       assert.deepEqual(calls(), []);
@@ -600,7 +598,6 @@ for (const track of tracks) {
         const before = calls().length;
         let coerces = LANG === "C" || process.platform !== "darwin";
         if (!coerces && track === "released") {
-          // Python 3.15 also coerces Darwin's POSIX locale. The port follows 3.14.
           const oracle = run(join(bin, "python3"), ["-c", "import locale; print(locale.getpreferredencoding(False))"], { env });
           assert.equal(oracle.status, 0, oracle.stderr);
           coerces = /^utf-?8$/i.test(oracle.stdout.trim());

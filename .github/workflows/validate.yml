@@ -116,12 +116,13 @@ jobs:
       - name: Prepare legacy locales for Team Handoff
         if: runner.os == 'Linux'
         run: |
-          sudo -n localedef -i en_US -f ISO-8859-1 en_US.ISO-8859-1
-          test "$(LC_ALL=en_US.ISO-8859-1 locale charmap)" = ISO-8859-1
-          sudo -n localedef -i zh_TW -f BIG5 zh_TW.BIG5
-          test "$(LC_ALL=zh_TW.BIG5 locale charmap)" = BIG5
-          sudo -n localedef -i zh_HK -f BIG5-HKSCS zh_HK.BIG5-HKSCS
-          test "$(LC_ALL=zh_HK.BIG5-HKSCS locale charmap)" = BIG5-HKSCS
+          for name in en_US.ISO-8859-1 zh_TW.BIG5 zh_HK.BIG5-HKSCS zh_CN.GB18030 \
+            ko_KR.EUC-KR ja_JP.EUC-JP zh_CN.GBK zh_CN.GB2312 th_TH.TIS-620 \
+            en_US.CP1252 hy_AM.ARMSCII-8; do
+            charmap=${name#*.}
+            sudo -n localedef -i "${name%.*}" -f "$charmap" "$name"
+            test "$(LC_ALL="$name" locale charmap)" = "$charmap"
+          done
       - name: Check skills
         run: python scripts/check-skills --group ${{ matrix.group }}
 

@@ -14,6 +14,24 @@ SHA-256 digest. Put each unmodified input at its manifest path in
 SOURCE_DIRECTORY. Omit --check to regenerate. No downloads or Python
 interpreter are needed by this generator or the installed decoder.
 
+The byte grammar reserves each matched prefix for its complete code word.
+EUC-KR reserves A4 D4 for an eight-byte syllable. CP949 reads the same
+pair as an ordinary table entry. GBK shares GB18030 two-byte mappings
+through a mask. Shift-JIS walks two adjacent 94-column JIS rows for each
+lead byte. Incomplete sequences and unassigned entries refuse the file.
+
+The registry includes POSIX text modules and aliases from the pinned
+Python release. Alias lookup may replace dots with underscores. A dotted
+name alone does not identify a canonical module. An empty Darwin charmap
+in an unsuffixed locale selects UTF-8. For other registered custom codecs,
+the system converter owns conversion. Unknown names refuse even ASCII.
+
+To compare with a reference interpreter, put python3 on PATH and set
+TEAM_HANDOFF_TEST_REFERENCE to the tagged v0.12.0 team-handoff.sh before
+running node --test scripts/team-handoff-codecs.test.mjs. The test hashes
+each strict UTF-8 result prefixed by its one-byte length or FF for a
+refusal. The same inputs are sent length-prefixed to the reference interpreter.
+
 IBM and Unicode character mapping data
   ICU data, commit 6eac2f4d349d9f4a0825103bb41845d8e5ab7add:
   charset/data/xml/gb-18030-2000.xml, version 3 (2001)

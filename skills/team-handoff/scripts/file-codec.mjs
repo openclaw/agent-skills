@@ -68,8 +68,6 @@ function decodeTable(bytes, name) {
       text += String.fromCharCode(bytes[i++]);
       continue;
     }
-    // A reserved prefix commits to its complete code word. Falling back to a
-    // shorter table entry here would turn an invalid handoff into a valid one.
     const shape = entries.find(entry => entry.prefixAxes.every((axis, j) => axis.rank[bytes[i + j]] >= 0));
     if (!shape || i + shape.axes.length > bytes.length) return;
     let position = 0;
@@ -86,15 +84,12 @@ function decodeTable(bytes, name) {
 }
 
 export function decodeMessageFile(bytes, charset, nativeDecode) {
-  // Darwin returns an empty charmap for its unsuffixed UTF-8 locale names.
   if (/^utf-?8$/i.test(charset) || (!charset && process.platform === "darwin")) {
     try { return utf8.decode(bytes); } catch { return; }
   }
   if (charset === "US-ASCII") return isAscii(bytes) ? bytes.toString("ascii") : undefined;
   const { aliases, codecs, names } = loadRegistry();
   const key = charset.toLowerCase().replace(/[^a-z0-9.]+/g, "_").replace(/^_|_$/g, "");
-  // CPython also tries dots as underscores in its alias dictionary, but it
-  // never imports a dotted module as a canonical file codec.
   const aliasKey = Object.hasOwn(aliases, key) ? key : key.replaceAll(".", "_");
   const name = Object.hasOwn(aliases, aliasKey) ? aliases[aliasKey] : key;
   if (!names.includes(name) || name === "undefined") return;
@@ -103,7 +98,5 @@ export function decodeMessageFile(bytes, charset, nativeDecode) {
   if (name === "latin_1") return bytes.toString("latin1");
   if (name === "big5" || name === "big5hkscs") return decodeBig5(bytes, name);
   if (Object.hasOwn(codecs, name)) return decodeTable(bytes, name);
-  // Custom locales may select another released text codec. Keep their native
-  // converter and its error handling; an unknown name never reaches it.
   return nativeDecode(bytes, charset);
 }

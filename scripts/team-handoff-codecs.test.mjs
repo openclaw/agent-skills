@@ -4,9 +4,6 @@ import { createHash } from "node:crypto";
 import test from "node:test";
 import { decodeMessageFile } from "../skills/team-handoff/scripts/file-codec.mjs";
 
-// CPython 3.14.8, strict decoding. Hash a length and UTF-8 text for each
-// successful vector, or a single FF for a rejection. The released launcher
-// also exercises these mappings in the installed command fixtures.
 const expected = {
   "ascii": "68cda3e0d6fbe9eac5c3e220bc7aebbedbd2837f9553e06188dfc6ee4d3475ec",
   "big5": "a21bb073113cf048622c026a10919d4898c2af3c7b40f012040670a652d83caf",
@@ -69,8 +66,6 @@ function* vectors(codec) {
   }
 }
 
-// A tagged comparison also checks the pinned answers against the installed
-// reference interpreter. Send exactly the same vectors, including empty ones.
 function referenceDigest(name) {
   const chunks = [];
   let chunk = Buffer.allocUnsafe(64 * 1024), used = 0;

@@ -1,5 +1,3 @@
-// Generate strict POSIX file decoders from local copies of the pinned sources.
-// The Python interpreter is only used separately as a differential test oracle.
 import { createHash } from "node:crypto";
 import { readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
@@ -82,7 +80,6 @@ codecs.gb18030 = [
   { axes: ["81-fe", "30-39", "81-fe", "30-39"], prefix: 2, runs: [append(four), runs.length] },
   gbTable,
 ];
-// GBK shares GB18030's two-byte values, but accepts fewer positions.
 const cp936 = new Map(mapping("CP936.TXT"));
 const mask = Buffer.alloc(Math.ceil(126 * 190 / 8));
 let i = 0;
@@ -107,8 +104,6 @@ function jamo(axis) {
   const entries = source["cpython-kr.c"].match(new RegExp("u2cgk_" + axis + "\\[\\d+\\] = \\{([^}]+)\\}"));
   return [...entries[1].matchAll(/0x(..)/g)].map(m => m[1]).join(" ");
 }
-// A4 D4 reserves the complete eight-byte KS X 1001:1998 makeup sequence.
-// CP949 treats the same pair as an ordinary table entry.
 codecs.euc_kr = [
   { axes: ["a4", "d4", "a4", jamo("choseong"), "a4", jamo("jungseong"), "a4", jamo("jongseong")], prefix: 2, base: 0xac00 },
   ksTable,
@@ -121,7 +116,6 @@ codecs.cp949 = [
 
 const jis208 = new Map(mapping("JIS0208.TXT").map(([, jis, cp]) => [jis, cp]));
 const jis212 = new Map(mapping("JIS0212.TXT"));
-// The normal (non-STRICT_BUILD) CPython decoder uses full-width reverse solidus.
 const reverseSolidus = source["cpython-jp.c"].match(/if \(c1 == 0x(..) && c2 == 0x(..)\) \{\s*\/\* FULL-WIDTH REVERSE SOLIDUS \*\/\s*OUTCHAR\(0x(....)\)/i);
 jis208.set(integer(reverseSolidus[1] + reverseSolidus[2]), integer(reverseSolidus[3]));
 const jisTable = table(ksAxes, key => jis208.get(key & 0x7f7f));
@@ -130,7 +124,6 @@ codecs.euc_jp = [
   { ...table(ksAxes, key => jis212.get(key & 0x7f7f)), axes: ["8f", ...ksAxes] },
   jisTable,
 ];
-// The Shift-JIS trail order walks two adjacent 94-column JIS rows per lead.
 codecs.shift_jis = [
   { axes: ["a1-df"], base: 0xff61 },
   { ...jisTable, axes: ["81-9f e0-ef", "40-7e 80-fc"] },
@@ -150,12 +143,10 @@ for (const path of Object.keys(source).filter(path => path.startsWith("py-encodi
 
 const docs = source["cpython-codecs.rst"].split("\nStandard Encodings\n")[1].split("\nBinary Transforms\n")[0];
 const names = new Set([...docs.matchAll(/^\| ([a-z][a-z0-9_]+)\s+\|/gm)].map(match => match[1]));
-// The standard-encodings documentation omits a few shipped POSIX text modules.
 for (const path of Object.keys(source).filter(path => path.startsWith("text-encodings/"))) {
   names.add(path.split("/").at(-1).replace(".py", ""));
 }
 for (const codec of Object.keys(codecs)) names.add(codec);
-// These two names are only registered by CPython on native Windows.
 names.delete("mbcs");
 names.delete("oem");
 const aliases = {};

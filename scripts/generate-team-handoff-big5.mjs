@@ -29,9 +29,6 @@ function hkscsIndex(repertoire, modern, sequences) {
   for (const [, lead, trail] of repertoire.matchAll(/\\x(..)\\x(..) \|[03]/g)) {
     assigned.add(Number.parseInt(lead + trail, 16));
   }
-  // The earlier IBM converter defines the 2004 repertoire. Its successor
-  // carries standardized values for characters previously assigned private-use
-  // scalars. Prefer a decode mapping; use a non-private fallback for a PUA row.
   for (const [, hex, lead, trail, type] of modern.matchAll(/<U([\dA-F]+)> \\x(..)\\x(..) \|([013])/g)) {
     const pair = Number.parseInt(lead + trail, 16);
     const slot = extensionSlot(pointer(pair));

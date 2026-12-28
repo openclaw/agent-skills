@@ -26,8 +26,6 @@ export function pointer(pair) {
   return (pair >> 8) * 157 + column;
 }
 
-// HKSCS-2004 replaces or extends Big5 in exactly these three regions.
-// Pack only their valid trail slots. The ordinary Big5 index serves the rest.
 const regions = [[0x8740, 0xa0fe], [0xc6a1, 0xc8fe], [0xf9d6, 0xfefe]]
   .map(([first, last]) => [pointer(first), pointer(last)]);
 
@@ -59,7 +57,6 @@ export function decodeBig5(bytes, encoding) {
     if (slot >= 0) value = extension.readUInt32LE(slot * 4);
     else if (lead >= 0xa1 && lead <= 0xf9) value = base.readUInt16LE((position - pointer(0xa140)) * 2);
     if (!value) return undefined;
-    // Four HKSCS characters decode to a pair of BMP scalars packed high/low.
     text += value > 0x10ffff ? String.fromCharCode(value >>> 16, value & 0xffff) : String.fromCodePoint(value);
   }
   return text;

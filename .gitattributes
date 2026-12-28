@@ -1,3 +1,4 @@
 skills/autoreview/scripts/test-review-harness text eol=lf
 skills/autoreview/scripts/autoreview text eol=lf
 scripts/check-skills text eol=lf
+skills/team-handoff/scripts/file-codecs.json text eol=lf
