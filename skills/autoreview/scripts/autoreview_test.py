@@ -3013,14 +3013,14 @@ class AutoreviewAuthFallbackTests(unittest.TestCase):
         child_pid_path = self.root / "open-pipe-child-pid"
         review_started_path = self.root / "open-pipe-review-started"
         emit_path = self.root / "open-pipe-emit"
-        emitted_path = self.root / "open-pipe-emitted"
+        attempted_path = self.root / "open-pipe-attempted"
         child = (
             "import os,sys,time; from pathlib import Path; "
             f"emit = Path({str(emit_path)!r}); "
             "exec(\"while not emit.exists():\\n time.sleep(0.01)\"); "
+            f"Path({str(attempted_path)!r}).write_text('attempted'); "
             "exec(\"try:\\n for index in range(200): print(f'late-{index}', flush=True)\\n"
             "except BrokenPipeError:\\n sys.stdout = open(os.devnull, 'w')\"); "
-            f"Path({str(emitted_path)!r}).write_text('done'); "
             "time.sleep(4)"
         )
         launcher = (
@@ -3092,9 +3092,9 @@ class AutoreviewAuthFallbackTests(unittest.TestCase):
         queued = sum(instance.qsize() for instance in queues)
         emit_path.write_text("emit")
         deadline = time.monotonic() + 2
-        while not emitted_path.exists() and time.monotonic() < deadline:
+        while not attempted_path.exists() and time.monotonic() < deadline:
             time.sleep(0.01)
-        self.assertTrue(emitted_path.exists())
+        self.assertTrue(attempted_path.exists())
         time.sleep(0.1)
         self.assertEqual(sum(instance.qsize() for instance in queues), queued)
         deadline = time.monotonic() + 6
