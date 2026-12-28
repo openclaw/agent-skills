@@ -448,7 +448,12 @@ for (const track of tracks) {
           assert.equal(JSON.parse(preview.stdout).message, "ascii…");
         }
         writeFileSync(join(work, "handoff notes.md"), "café");
-        assert.equal(invoke(args, accepted, env).status, 1);
+        const rejected = invoke(args, accepted, env);
+        assert.equal(rejected.status, 1);
+        if (track === "candidate") {
+          assert.match(rejected.stderr, /handoff notes\.md in US-ASCII/);
+          assert.doesNotMatch(rejected.stderr, /iconv/);
+        }
         assert.equal(calls().length, before + 1);
       }
     });

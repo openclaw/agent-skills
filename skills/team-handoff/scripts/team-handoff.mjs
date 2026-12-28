@@ -76,7 +76,11 @@ function prefix(text, length) {
 }
 
 function decode(bytes, charset, source, recovery) {
-  if (charset === "US-ASCII" && isAscii(bytes)) return bytes.toString("ascii");
+  const invalid = "Cannot read " + source + " in " + charset + ". " + recovery;
+  if (charset === "US-ASCII") {
+    if (isAscii(bytes)) return bytes.toString("ascii");
+    throw new Error(invalid);
+  }
   try {
     const decoded = /^utf-?8$/i.test(charset) ? bytes : execFileSync("iconv", ["-f", charset, "-t", "UTF-8"], {
       input: bytes, stdio: ["pipe", "pipe", "pipe"], maxBuffer: Math.max(1024 * 1024, 4 * bytes.length + 16),
@@ -86,7 +90,7 @@ function decode(bytes, charset, source, recovery) {
     if (["ENOENT", "EACCES", "EPERM"].includes(error.code)) {
       throw new Error("Cannot run iconv for " + charset + ". Install iconv and make it executable on PATH.");
     }
-    throw new Error("Cannot read " + source + " in " + charset + ". " + recovery);
+    throw new Error(invalid);
   }
 }
 
@@ -106,7 +110,7 @@ function fields(fd, charset, flags) {
 function createParams([dry, charset, path]) {
   const [agentId, projectId, label, name, base] = fields(0, charset, ["--agent", "--project", "--label", "--name", "--base"]);
   const message = decode(readFileSync(3), charset, path,
-    "Check the local locale and iconv tools or save the file as UTF-8 and run with PYTHONUTF8=1.").replace(/\r\n?/g, "\n");
+    "Choose the file's encoding or save the file as UTF-8 and run with PYTHONUTF8=1.").replace(/\r\n?/g, "\n");
   const params = { agentId, label, message, projectId, worktree: true, worktreeBaseRef: base };
   if (name) params.worktreeName = name;
   if (dry === "1") params.message = prefix(message, 80) + "…";
