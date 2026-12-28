@@ -2905,6 +2905,9 @@ class AutoreviewAuthFallbackTests(unittest.TestCase):
             mock.patch.object(
                 AUTOREVIEW, "codex_legacy_managed_config_path", return_value=legacy_config,
             ),
+            mock.patch.object(
+                AUTOREVIEW, "codex_macos_managed_config", return_value=None,
+            ) as mdm_config,
         ):
             self.assertEqual(
                 AUTOREVIEW.codex_system_auth_policy(),
@@ -2969,11 +2972,77 @@ class AutoreviewAuthFallbackTests(unittest.TestCase):
                 AUTOREVIEW.CodexSystemAuthPolicy(False, True),
             )
             legacy_config.unlink()
+            mdm_config.return_value = {
+                "model_provider": "openai",
+                "cli_auth_credentials_store": "auto",
+            }
+            self.assertEqual(
+                AUTOREVIEW.codex_system_auth_policy(),
+                AUTOREVIEW.CodexSystemAuthPolicy(False, False, "auto"),
+            )
+            mdm_config.return_value = None
             system_config.write_text("invalid TOML [", encoding="utf-8")
             self.assertIsNone(AUTOREVIEW.codex_system_auth_policy())
             self.assertFalse(AUTOREVIEW.codex_subscription_login_missing(
                 self.repo, "/codex", self.root, env={},
             ))
+
+    def test_macos_managed_config_reads_only_still_forced_preferences(self) -> None:
+        encoded = base64.b64encode(
+            b'cli_auth_credentials_store = "auto"\n'
+        )
+
+        class Stub:
+            def __init__(self, callback):
+                self.callback = callback
+
+            def __call__(self, *args):
+                return self.callback(*args)
+
+        def load(forced_values: list[bool]) -> tuple[dict[str, object] | None, int]:
+            import ctypes
+
+            identifiers = iter((1, 2))
+            forced = iter(forced_values)
+            copies = 0
+
+            def copy_value(*_args):
+                nonlocal copies
+                copies += 1
+                return 3
+
+            def copy_string(_value, buffer, _capacity, _encoding):
+                ctypes.memmove(buffer, encoded + b"\0", len(encoded) + 1)
+                return 1
+
+            core_foundation = type("CoreFoundationStub", (), {})()
+            core_foundation.CFStringCreateWithCString = Stub(
+                lambda *_args: next(identifiers)
+            )
+            core_foundation.CFPreferencesAppValueIsForced = Stub(
+                lambda *_args: next(forced)
+            )
+            core_foundation.CFPreferencesCopyAppValue = Stub(copy_value)
+            core_foundation.CFGetTypeID = Stub(lambda *_args: 7)
+            core_foundation.CFStringGetTypeID = Stub(lambda: 7)
+            core_foundation.CFStringGetLength = Stub(lambda *_args: len(encoded))
+            core_foundation.CFStringGetMaximumSizeForEncoding = Stub(
+                lambda length, _encoding: length
+            )
+            core_foundation.CFStringGetCString = Stub(copy_string)
+            core_foundation.CFRelease = Stub(lambda *_args: None)
+            with (
+                mock.patch.object(AUTOREVIEW.sys, "platform", "darwin"),
+                mock.patch("ctypes.CDLL", return_value=core_foundation),
+            ):
+                return AUTOREVIEW.codex_macos_managed_config(), copies
+
+        self.assertEqual(
+            load([True, True]),
+            ({"cli_auth_credentials_store": "auto"}, 1),
+        )
+        self.assertEqual(load([True, False]), (None, 1))
+        self.assertEqual(load([False]), (None, 0))
 
     @unittest.skipUnless(os.name == "nt", "Windows known-folder behavior")
     def test_system_config_path_ignores_program_data_environment(self) -> None:
