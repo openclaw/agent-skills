@@ -3946,7 +3946,7 @@ class AutoreviewAuthFallbackTests(unittest.TestCase):
         managed_provider_owns_auth: bool = False,
         managed_chatgpt_allowed: bool | None = None,
         probe_auth_error: bool = False, probe_auth_unavailable: bool = False,
-        symlink_auth: bool = False,
+        symlink_auth: bool = False, file_api_auth: bool = False,
     ):
         if configured:
             self.configure_provider()
@@ -4009,8 +4009,17 @@ class AutoreviewAuthFallbackTests(unittest.TestCase):
             credentials[environment_key] = "synthetic-credential"
         if symlink_auth:
             target = self.root / "operator-auth-target.json"
-            target.write_text('{"auth_mode":"chatgpt"}', encoding="utf-8")
+            target.write_text(
+                '{"auth_mode":"apikey","OPENAI_API_KEY":"synthetic-file-key"}'
+                if file_api_auth else '{"auth_mode":"chatgpt"}',
+                encoding="utf-8",
+            )
             (self.home / "auth.json").symlink_to(target)
+        elif file_api_auth:
+            (self.home / "auth.json").write_text(
+                '{"auth_mode":"apikey","OPENAI_API_KEY":"synthetic-file-key"}',
+                encoding="utf-8",
+            )
         elif file_auth_error or probe_auth_error or probe_auth_unavailable:
             (self.home / "auth.json").write_text(
                 '{"auth_mode":"chatgpt"}', encoding="utf-8",
@@ -4158,6 +4167,51 @@ class AutoreviewAuthFallbackTests(unittest.TestCase):
             notice,
             "codex auth: no subscription login; using configured provider review_api\n",
         )
+
+    def test_excluded_file_api_login_selects_fallback_without_probe_copy(self) -> None:
+        commands, notice, output = self.run_codex_attempts(
+            [], file_auth_error=True, probe_auth_unavailable=True,
+            file_api_auth=True, forced_login_method="chatgpt",
+            managed_api_allowed=True, managed_chatgpt_allowed=True,
+        )
+        self.assertEqual(output, "clean")
+        self.assertEqual(len(commands), 1)
+        self.assertIn('model_provider="review_api"', commands[0])
+        self.assertEqual(
+            notice,
+            "codex auth: no subscription login; using configured provider review_api\n",
+        )
+
+    def test_excluded_symlinked_file_api_login_selects_fallback(self) -> None:
+        target = self.root / "operator-auth-target.json"
+        commands, notice, output = self.run_codex_attempts(
+            [], symlink_auth=True, file_api_auth=True,
+            forced_login_method="chatgpt", managed_api_allowed=True,
+            managed_chatgpt_allowed=True,
+        )
+        self.assertEqual(output, "clean")
+        self.assertEqual(len(commands), 1)
+        self.assertIn('model_provider="review_api"', commands[0])
+        self.assertTrue((self.home / "auth.json").is_symlink())
+        self.assertEqual(
+            target.read_text(encoding="utf-8"),
+            '{"auth_mode":"apikey","OPENAI_API_KEY":"synthetic-file-key"}',
+        )
+        self.assertEqual(
+            notice,
+            "codex auth: no subscription login; using configured provider review_api\n",
+        )
+
+    def test_auto_store_does_not_statically_exclude_file_api_login(self) -> None:
+        commands, notice, output = self.run_codex_attempts(
+            [], credential_store="auto", file_api_auth=True,
+            probe_auth_unavailable=True, forced_login_method="chatgpt",
+            managed_api_allowed=True, managed_chatgpt_allowed=True,
+        )
+        self.assertEqual(output, "clean")
+        self.assertEqual(len(commands), 1)
+        self.assertNotIn('model_provider="review_api"', commands[0])
+        self.assertEqual(notice, "")
 
     def test_no_fallback_missing_login_stops_before_review(self) -> None:
         commands, notice, _output = self.run_codex_attempts(

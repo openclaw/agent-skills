@@ -7339,6 +7339,27 @@ def run_auth_status_probe(
         return None
 
 
+def codex_effective_api_login_allowed(
+    policy: CodexSystemAuthPolicy,
+    auth_flags: Sequence[str],
+) -> tuple[bool | None, bool]:
+    api_login_allowed = policy.api_login_allowed
+    for index, flag in enumerate(auth_flags[:-1]):
+        if flag != "-c":
+            continue
+        key, separator, value = auth_flags[index + 1].partition("=")
+        if separator and key.strip() == "forced_login_method":
+            operator_allows_api = value.strip().strip('"\'') == "api"
+            operator_allowed = (
+                api_login_allowed if operator_allows_api
+                else policy.chatgpt_login_allowed
+            )
+            if operator_allowed is False:
+                return None, False
+            return operator_allows_api, True
+    return api_login_allowed, True
+
+
 def codex_login_probe_is_local_only(
     repo: Path,
     *,
@@ -7387,21 +7408,11 @@ def codex_login_probe_is_local_only(
         return False
     if not isinstance(auth, dict):
         return False
-    api_login_allowed = policy.api_login_allowed
-    chatgpt_login_allowed = policy.chatgpt_login_allowed
-    for index, flag in enumerate(auth_flags[:-1]):
-        if flag != "-c":
-            continue
-        key, separator, value = auth_flags[index + 1].partition("=")
-        if separator and key.strip() == "forced_login_method":
-            operator_allows_api = value.strip().strip('"\'') == "api"
-            operator_allowed = (
-                api_login_allowed if operator_allows_api
-                else chatgpt_login_allowed
-            )
-            if operator_allowed is False:
-                return False
-            api_login_allowed = operator_allows_api
+    api_login_allowed, compatible_policy = codex_effective_api_login_allowed(
+        policy, auth_flags,
+    )
+    if not compatible_policy:
+        return False
     api_login_prohibited = api_login_allowed is False
     other_remote_credentials = any(
         auth.get(key) is not None
@@ -7425,6 +7436,83 @@ def codex_login_probe_is_local_only(
     return (
         not other_remote_credentials
         and (auth.get("OPENAI_API_KEY") is None or api_login_prohibited)
+    )
+
+
+def codex_file_api_login_definitely_excluded(
+    repo: Path,
+    *,
+    policy: CodexSystemAuthPolicy,
+    auth_flags: Sequence[str],
+) -> bool:
+    if (
+        policy.nonfile_credential_store
+        or policy.managed_credential_store not in {None, "file"}
+    ):
+        return False
+    source_home = codex_source_home(repo)
+    if source_home is None:
+        return False
+    try:
+        config = load_codex_auth_config(source_home / "config.toml", strict=True)
+    except SystemExit:
+        return False
+    configured_store = config.get("cli_auth_credentials_store")
+    if configured_store not in {None, "file"}:
+        return False
+    file_store_selected = (
+        policy.managed_credential_store == "file" or configured_store == "file"
+    )
+    for index, flag in enumerate(auth_flags[:-1]):
+        if flag != "-c":
+            continue
+        key, separator, value = auth_flags[index + 1].partition("=")
+        if separator and key.strip() == "cli_auth_credentials_store":
+            if value.strip().strip('"\'') != "file":
+                return False
+            file_store_selected = True
+    if not file_store_selected:
+        return False
+    auth_path = source_home / "auth.json"
+    try:
+        path_info = auth_path.lstat()
+        source = (
+            auth_path.resolve(strict=True)
+            if stat.S_ISLNK(path_info.st_mode)
+            else auth_path
+        )
+        source_info = source.stat()
+    except (OSError, RuntimeError):
+        return False
+    if (
+        not stat.S_ISREG(source_info.st_mode)
+        or not external_env_path(repo, str(source))
+    ):
+        return False
+    try:
+        auth = json.loads(read_file_bytes(source, 1_000_000))
+    except (OSError, SystemExit, UnicodeError, json.JSONDecodeError, RecursionError):
+        return False
+    if not isinstance(auth, dict):
+        return False
+    api_login_allowed, compatible_policy = codex_effective_api_login_allowed(
+        policy, auth_flags,
+    )
+    if not compatible_policy or api_login_allowed is not False:
+        return False
+    if any(
+        auth.get(key) is not None
+        for key in (
+            "agent_identity",
+            "personal_access_token",
+            "bedrock_api_key",
+            "bedrock_access_keys",
+        )
+    ):
+        return False
+    mode = auth.get("auth_mode")
+    return mode == "apikey" or (
+        mode is None and auth.get("OPENAI_API_KEY") is not None
     )
 
 
@@ -7491,14 +7579,12 @@ def codex_environment_auth_present(
         if separator and key.strip() == "forced_login_method":
             forced_login_method = value.strip().strip('"\'')
     if forced_login_method is not None:
-        operator_allows_api = forced_login_method == "api"
-        operator_allowed = (
-            system_policy.api_login_allowed if operator_allows_api
-            else system_policy.chatgpt_login_allowed
+        effective_api_login, compatible_policy = codex_effective_api_login_allowed(
+            system_policy, auth_flags,
         )
-        if operator_allowed is False:
+        if not compatible_policy:
             return True
-        return operator_allows_api and has_codex_api_key
+        return effective_api_login is True and has_codex_api_key
     return has_codex_api_key and system_policy.api_login_allowed is not False
 
 
@@ -7786,12 +7872,23 @@ def run_codex(args: argparse.Namespace, repo: Path, prompt: str) -> str:
                     login_auth_flags.extend([
                         "-c", file_store_flag,
                     ])
-                if (
+                system_policy = codex_system_auth_policy()
+                file_api_login_excluded = (
+                    auth_fallback is not None
+                    and system_policy is not None
+                    and file_auth_path_present
+                    and not probe_auth_staged
+                    and codex_file_api_login_definitely_excluded(
+                        repo,
+                        policy=system_policy,
+                        auth_flags=login_auth_flags,
+                    )
+                )
+                if file_api_login_excluded or (
                     (
                         (file_auth_source is None and not file_auth_path_present)
                         or probe_auth_staged
-                    )
-                    and codex_subscription_login_missing(
+                    ) and codex_subscription_login_missing(
                         repo, codex_bin, temp_root, env=subscription_env,
                         auth_flags=login_auth_flags,
                     )
