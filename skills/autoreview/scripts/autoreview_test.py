@@ -2921,6 +2921,8 @@ class AutoreviewAuthFallbackTests(unittest.TestCase):
                 self.assertEqual(probe.call_args.args, ([
                     "/codex",
                     "-c",
+                    "project_root_markers=[]",
+                    "-c",
                     AUTOREVIEW.codex_untrusted_project_flag(self.root),
                     "-c",
                     'cli_auth_credentials_store="file"',

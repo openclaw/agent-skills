@@ -5910,6 +5910,15 @@ def codex_untrusted_project_flag(repo: Path) -> str:
     return f'projects={{{toml_string(str(repo.resolve()))}={{trust_level="untrusted"}}}}'
 
 
+def codex_project_isolation_flags(repo: Path) -> list[str]:
+    return [
+        "-c",
+        "project_root_markers=[]",
+        "-c",
+        codex_untrusted_project_flag(repo),
+    ]
+
+
 def codex_config_isolation_flags(repo: Path, runtime_root: Path) -> list[str]:
     tool_env = toml_inline_string_table(codex_tool_git_env())
     filesystem = {":minimal": "read", ":workspace_roots": "read"}
@@ -5941,9 +5950,8 @@ def codex_config_isolation_flags(repo: Path, runtime_root: Path) -> list[str]:
         "skills.include_instructions=false",
         "-c",
         "skills.config=[]",
-        "-c",
         # CLI keys split on dots without unquoting; keep literal paths in the value.
-        codex_untrusted_project_flag(repo),
+        *codex_project_isolation_flags(repo),
         "-c",
         'shell_environment_policy.inherit="core"',
         "-c",
@@ -7570,8 +7578,7 @@ def codex_subscription_login_missing(
     command = [
         codex_bin,
         *auth_flags,
-        "-c",
-        codex_untrusted_project_flag(cwd),
+        *codex_project_isolation_flags(cwd),
         "-c",
         'cli_auth_credentials_store="file"',
         "-c",
