@@ -316,8 +316,9 @@ class CodexInferenceRouteTests(unittest.TestCase):
                     observed = self.run_review()
                     self.assertEqual(observed["flags"]["cli_auth_credentials_store"], '"file"')
                     self.assertEqual(observed["flags"]["forced_login_method"], '"api"')
+                    self.assertEqual(observed["flags"]["model_provider"], '"openai"')
                     for key in (
-                        "model_provider", "model_catalog_json", "model_context_window",
+                        "model_catalog_json", "model_context_window",
                         "model_auto_compact_token_limit", "model_auto_compact_token_limit_scope",
                         "profile", "openai_base_url", "model_providers.review_api.auth.command",
                     ):
@@ -329,7 +330,7 @@ class CodexInferenceRouteTests(unittest.TestCase):
         self.write_config()
         observed = self.run_review()
         self.assertEqual(observed["flags"]["model_context_window"], "240000")
-        self.assertNotIn("model_provider", observed["flags"])
+        self.assertEqual(observed["flags"]["model_provider"], '"openai"')
         self.assertNotIn("model_catalog_json", observed["flags"])
         self.assertEqual(self.available(), (True, None))
 
@@ -364,7 +365,7 @@ class CodexInferenceRouteTests(unittest.TestCase):
     def test_optional_route_fields_keep_native_defaults_when_omitted(self):
         context = ("model_context_window", "model_auto_compact_token_limit", "model_auto_compact_token_limit_scope")
         original_config, original_auth, original_provider = copy.deepcopy(self.config), copy.deepcopy(self.auth), copy.deepcopy(self.provider)
-        for absent in (("timeout_ms", "refresh_interval_ms"), ("name", "wire_api", "requires_openai_auth"), context, (*context, "model_catalog_json", "timeout_ms", "refresh_interval_ms")):
+        for absent in (("timeout_ms", "refresh_interval_ms"), ("wire_api", "requires_openai_auth"), context, (*context, "model_catalog_json", "timeout_ms", "refresh_interval_ms")):
             with self.subTest(absent=absent):
                 self.config, self.auth, self.provider = copy.deepcopy(original_config), copy.deepcopy(original_auth), copy.deepcopy(original_provider)
                 self.auth["args"] = []
@@ -1044,6 +1045,12 @@ class CodexHostnameRouteTests(unittest.TestCase):
         self.write_config()
         self.assert_route_refused()
 
+    def test_provider_display_name_is_required_for_isolated_projection(self):
+        self.configure()
+        self.provider.pop("name")
+        self.write_config()
+        self.assert_route_refused()
+
     def test_regression_legacy_projection_cannot_use_configured_bearer_provider(self):
         self.configure()
         self.args.codex_route = None
@@ -1051,7 +1058,7 @@ class CodexHostnameRouteTests(unittest.TestCase):
         self.assert_route_refused()
         self.args.codex_config = []
         observed = self.run_review()
-        self.assertNotIn("model_provider", observed["flags"])
+        self.assertEqual(observed["flags"]["model_provider"], '"openai"')
         self.args.codex_route = ["gateway.example.invalid"]
         self.assertEqual(self.available(), (True, None))
 
