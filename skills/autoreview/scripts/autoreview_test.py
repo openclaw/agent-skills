@@ -3002,7 +3002,7 @@ class AutoreviewAuthFallbackTests(unittest.TestCase):
         def load(forced_values: list[bool]) -> tuple[dict[str, object] | None, int]:
             import ctypes
 
-            identifiers = iter((1, 2))
+            identifiers = iter((1, 2, 3, 4))
             forced = iter(forced_values)
             copies = 0
 
@@ -3038,11 +3038,15 @@ class AutoreviewAuthFallbackTests(unittest.TestCase):
                 return AUTOREVIEW.codex_macos_managed_config(), copies
 
         self.assertEqual(
-            load([True, True]),
+            load([True, True, False]),
             ({"cli_auth_credentials_store": "auto"}, 1),
         )
-        self.assertEqual(load([True, False]), (None, 1))
-        self.assertEqual(load([False]), (None, 0))
+        self.assertEqual(
+            load([False, True, True]),
+            ({"cli_auth_credentials_store": "auto"}, 1),
+        )
+        self.assertEqual(load([True, False, False]), (None, 1))
+        self.assertEqual(load([False, False]), (None, 0))
 
     @unittest.skipUnless(os.name == "nt", "Windows known-folder behavior")
     def test_system_config_path_ignores_program_data_environment(self) -> None:

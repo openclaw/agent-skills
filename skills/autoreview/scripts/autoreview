@@ -6110,9 +6110,7 @@ def codex_legacy_managed_config_path() -> Path | None:
     return None if os.name == "nt" else Path("/etc/codex/managed_config.toml")
 
 
-def codex_macos_managed_config() -> dict[str, Any] | None:
-    if sys.platform != "darwin":
-        return None
+def _codex_macos_managed_preference(key_name: bytes) -> dict[str, Any] | None:
     import base64
     import ctypes
     import tomllib
@@ -6150,7 +6148,7 @@ def codex_macos_managed_config() -> dict[str, Any] | None:
     core_foundation.CFRelease.restype = None
 
     key = core_foundation.CFStringCreateWithCString(
-        None, b"config_toml_base64", utf8,
+        None, key_name, utf8,
     )
     application = core_foundation.CFStringCreateWithCString(
         None, b"com.openai.codex", utf8,
@@ -6173,8 +6171,8 @@ def codex_macos_managed_config() -> dict[str, Any] | None:
             raise ValueError("managed Codex preference is not a string")
         length = core_foundation.CFStringGetLength(preference)
         capacity = core_foundation.CFStringGetMaximumSizeForEncoding(length, utf8)
-        if capacity < 0 or capacity > 4_000_000:
-            raise ValueError("managed Codex preference is too large")
+        if capacity < 0:
+            raise ValueError("managed Codex preference size is invalid")
         buffer = ctypes.create_string_buffer(capacity + 1)
         if not core_foundation.CFStringGetCString(
             preference, buffer, len(buffer), utf8,
@@ -6193,6 +6191,19 @@ def codex_macos_managed_config() -> dict[str, Any] | None:
     if not isinstance(config, dict):
         raise ValueError("managed Codex configuration is not a table")
     return config
+
+
+def codex_macos_managed_config() -> dict[str, Any] | None:
+    if sys.platform != "darwin":
+        return None
+    combined: dict[str, Any] = {}
+    found = False
+    for key_name in (b"config_toml_base64", b"requirements_toml_base64"):
+        layer = _codex_macos_managed_preference(key_name)
+        if layer is not None:
+            combined.update(layer)
+            found = True
+    return combined if found else None
 
 
 def codex_system_auth_policy() -> CodexSystemAuthPolicy | None:
@@ -6666,8 +6677,8 @@ def codex_file_auth_source(repo: Path) -> Path | None:
         return None
     system_policy = codex_system_auth_policy()
     if (
-        system_policy is not None
-        and system_policy.managed_credential_store not in {None, "file"}
+        system_policy is None
+        or system_policy.managed_credential_store not in {None, "file"}
     ):
         return None
     config = load_codex_auth_config(source_home / "config.toml")
