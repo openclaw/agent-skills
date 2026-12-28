@@ -3235,6 +3235,19 @@ class AutoreviewAuthFallbackTests(unittest.TestCase):
                     chatgpt_login_allowed=True,
                 ),
             )
+            legacy_config.write_text(
+                'forced_login_method = "api"\n',
+                encoding="utf-8",
+            )
+            self.assertEqual(
+                AUTOREVIEW.codex_system_auth_policy(),
+                AUTOREVIEW.CodexSystemAuthPolicy(
+                    False, True, api_login_allowed=True,
+                    chatgpt_login_allowed=True,
+                    managed_forced_login_method="api",
+                ),
+            )
+            legacy_config.unlink()
             system_requirements.write_text(
                 "forced_login_method = []\n",
                 encoding="utf-8",
@@ -3945,8 +3958,10 @@ class AutoreviewAuthFallbackTests(unittest.TestCase):
         policy_unavailable: bool = False,
         managed_provider_owns_auth: bool = False,
         managed_chatgpt_allowed: bool | None = None,
+        managed_forced_login_method: str | None = None,
         probe_auth_error: bool = False, probe_auth_unavailable: bool = False,
         symlink_auth: bool = False, file_api_auth: bool = False,
+        malformed_file_api_auth: bool = False,
     ):
         if configured:
             self.configure_provider()
@@ -4009,11 +4024,17 @@ class AutoreviewAuthFallbackTests(unittest.TestCase):
             credentials[environment_key] = "synthetic-credential"
         if symlink_auth:
             target = self.root / "operator-auth-target.json"
-            target.write_text(
-                '{"auth_mode":"apikey","OPENAI_API_KEY":"synthetic-file-key"}'
-                if file_api_auth else '{"auth_mode":"chatgpt"}',
-                encoding="utf-8",
-            )
+            if malformed_file_api_auth:
+                target.write_text(
+                    '{"auth_mode":"apikey","OPENAI_API_KEY":42}',
+                    encoding="utf-8",
+                )
+            else:
+                target.write_text(
+                    '{"auth_mode":"apikey","OPENAI_API_KEY":"synthetic-file-key"}'
+                    if file_api_auth else '{"auth_mode":"chatgpt"}',
+                    encoding="utf-8",
+                )
             (self.home / "auth.json").symlink_to(target)
         elif file_api_auth:
             (self.home / "auth.json").write_text(
@@ -4070,6 +4091,7 @@ class AutoreviewAuthFallbackTests(unittest.TestCase):
                             managed_provider_owns_auth,
                             api_login_allowed=managed_api_allowed,
                             chatgpt_login_allowed=managed_chatgpt_allowed,
+                            managed_forced_login_method=managed_forced_login_method,
                         )
                     ),
                 ), \
@@ -4201,6 +4223,30 @@ class AutoreviewAuthFallbackTests(unittest.TestCase):
             notice,
             "codex auth: no subscription login; using configured provider review_api\n",
         )
+
+    def test_legacy_managed_api_login_keeps_symlinked_file_account(self) -> None:
+        commands, notice, output = self.run_codex_attempts(
+            [], symlink_auth=True, file_api_auth=True,
+            forced_login_method="chatgpt", managed_api_allowed=True,
+            managed_chatgpt_allowed=True, managed_forced_login_method="api",
+        )
+        self.assertEqual(output, "clean")
+        self.assertEqual(len(commands), 1)
+        self.assertNotIn('model_provider="review_api"', commands[0])
+        self.assertTrue((self.home / "auth.json").is_symlink())
+        self.assertEqual(notice, "")
+
+    def test_malformed_symlinked_file_api_login_preserves_native_route(self) -> None:
+        commands, notice, output = self.run_codex_attempts(
+            [], symlink_auth=True, malformed_file_api_auth=True,
+            forced_login_method="chatgpt", managed_api_allowed=True,
+            managed_chatgpt_allowed=True,
+        )
+        self.assertEqual(output, "clean")
+        self.assertEqual(len(commands), 1)
+        self.assertNotIn('model_provider="review_api"', commands[0])
+        self.assertTrue((self.home / "auth.json").is_symlink())
+        self.assertEqual(notice, "")
 
     def test_auto_store_does_not_statically_exclude_file_api_login(self) -> None:
         commands, notice, output = self.run_codex_attempts(
