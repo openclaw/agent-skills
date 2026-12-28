@@ -2897,6 +2897,50 @@ class AutoreviewAuthFallbackTests(unittest.TestCase):
                 self.assertEqual(kwargs["max_runtime_seconds"], 10)
                 self.assertIsNotNone(kwargs["stop_on_output"])
 
+    def test_system_config_controls_probe_backend_and_provider_eligibility(self) -> None:
+        system_config = self.root / "system-config.toml"
+        with mock.patch.object(AUTOREVIEW, "codex_system_config_path", return_value=system_config):
+            self.assertEqual(
+                AUTOREVIEW.codex_system_auth_policy(),
+                AUTOREVIEW.CodexSystemAuthPolicy(os.name == "nt", False),
+            )
+            system_config.write_text(
+                'model_provider = "gateway"\n'
+                "[features]\n"
+                "secret_auth_storage = false\n",
+                encoding="utf-8",
+            )
+            self.assertEqual(
+                AUTOREVIEW.codex_system_auth_policy(),
+                AUTOREVIEW.CodexSystemAuthPolicy(False, True),
+            )
+            self.assertEqual(
+                AUTOREVIEW.codex_reviewer_keyring_backend_flag(),
+                "features.secret_auth_storage=false",
+            )
+            with mock.patch.object(
+                AUTOREVIEW,
+                "run_auth_status_probe",
+                return_value=subprocess.CompletedProcess([], 1, "", "Not logged in\n"),
+            ) as probe:
+                self.assertTrue(AUTOREVIEW.codex_subscription_login_missing(
+                    self.repo, "/codex", self.root, env={},
+                ))
+            self.assertIn("features.secret_auth_storage=false", probe.call_args.args[0])
+            with mock.patch.object(
+                AUTOREVIEW,
+                "codex_startup_auth_policy",
+                return_value=AUTOREVIEW.CodexStartupAuthPolicy(True, False),
+            ):
+                self.assertTrue(AUTOREVIEW.codex_environment_auth_present(
+                    self.repo, "/codex", env={},
+                ))
+            system_config.write_text("invalid TOML [", encoding="utf-8")
+            self.assertIsNone(AUTOREVIEW.codex_system_auth_policy())
+            self.assertFalse(AUTOREVIEW.codex_subscription_login_missing(
+                self.repo, "/codex", self.root, env={},
+            ))
+
     def test_login_probe_drops_checkout_path_and_startup_hooks(self) -> None:
         checkout_bin = self.repo / "bin"
         checkout_bin.mkdir()
@@ -3637,6 +3681,19 @@ class AutoreviewAuthFallbackTests(unittest.TestCase):
         self.assertEqual(commands, [])
         self.assertEqual(notice, "")
 
+    def test_no_fallback_system_provider_keeps_native_reviewer(self) -> None:
+        with mock.patch.object(
+            AUTOREVIEW,
+            "codex_system_auth_policy",
+            return_value=AUTOREVIEW.CodexSystemAuthPolicy(os.name == "nt", True),
+        ):
+            commands, notice, output = self.run_codex_attempts(
+                [], configured=False, login_missing=True, no_fallback=True,
+            )
+        self.assertEqual(output, "clean")
+        self.assertEqual(len(commands), 1)
+        self.assertEqual(notice, "")
+
     def test_no_fallback_authentication_failure_never_reroutes(self) -> None:
         for failure in ("401 Unauthorized", "token_expired"):
             with self.subTest(failure=failure):
@@ -3775,14 +3832,12 @@ class AutoreviewAuthFallbackTests(unittest.TestCase):
         self.assertNotIn('model_provider="review_api"', commands[0])
         self.assertEqual(notice, "")
 
-    def test_probe_and_reviewer_keep_existing_encrypted_keyring_account(self) -> None:
+    def test_probe_and_reviewer_keep_existing_direct_keyring_account(self) -> None:
         (self.home / "config.toml").write_text(
-            'cli_auth_credentials_store = "keyring"\n'
-            "[features]\n"
-            "secret_auth_storage = false\n",
+            'cli_auth_credentials_store = "keyring"\n',
             encoding="utf-8",
         )
-        (self.home / "encrypted-login").write_text("synthetic", encoding="utf-8")
+        (self.home / "direct-login").write_text("synthetic", encoding="utf-8")
         binary = write_executable(
             self.root / "codex-keyring-fixture.py",
             r'''#!/usr/bin/env python3
@@ -3794,7 +3849,7 @@ args = sys.argv[1:]
 home = Path(os.environ["CODEX_HOME"])
 flags = [args[index + 1] for index, value in enumerate(args[:-1]) if value == "-c"]
 setting = next((value for value in flags if value.startswith("features.secret_auth_storage=")), None)
-if setting is None and "--ignore-user-config" not in args:
+if setting is None:
     setting = "features.secret_auth_storage=false"
 encrypted = setting != "features.secret_auth_storage=false"
 backend = "encrypted" if encrypted else "direct"
@@ -3822,15 +3877,15 @@ output_path.write_text("clean", encoding="utf-8")
             mock.patch.object(AUTOREVIEW, "ensure_codex_isolation_supported"),
             mock.patch.object(
                 AUTOREVIEW,
-                "codex_reviewer_keyring_backend_flag",
-                return_value="features.secret_auth_storage=true",
+                "codex_system_auth_policy",
+                return_value=AUTOREVIEW.CodexSystemAuthPolicy(False, False),
             ),
         ):
             output = AUTOREVIEW.run_codex(args, self.repo, "same review input")
         self.assertEqual(output, "clean")
         self.assertEqual(
             (self.home / "keyring-trace").read_text(encoding="utf-8").splitlines(),
-            ["login:encrypted:True", "exec:encrypted:True"],
+            ["login:direct:True", "exec:direct:True"],
         )
 
     def test_login_probe_timeout_keeps_subscription_first(self) -> None:

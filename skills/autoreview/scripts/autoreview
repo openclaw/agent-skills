@@ -6052,6 +6052,54 @@ def load_codex_auth_config(path: Path, *, strict: bool = False) -> dict[str, Any
     return config if isinstance(config, dict) else {}
 
 
+class CodexSystemAuthPolicy(NamedTuple):
+    encrypted_keyring: bool
+    provider_may_own_auth: bool
+
+
+def codex_system_config_path() -> Path | None:
+    if os.name != "nt":
+        return Path("/etc/codex/config.toml")
+    program_data = Path(os.environ.get("ProgramData", r"C:\ProgramData"))
+    return program_data / "OpenAI" / "Codex" / "config.toml" if program_data.is_absolute() else None
+
+
+def codex_system_auth_policy() -> CodexSystemAuthPolicy | None:
+    path = codex_system_config_path()
+    if path is None:
+        return None
+    try:
+        text = path.read_text(encoding="utf-8")
+    except FileNotFoundError:
+        config: dict[str, Any] = {}
+    except (OSError, UnicodeError):
+        return None
+    else:
+        import tomllib
+
+        try:
+            parsed = tomllib.loads(text)
+        except ValueError:
+            return None
+        if not isinstance(parsed, dict):
+            return None
+        config = parsed
+    features = config.get("features")
+    encrypted_keyring = features.get("secret_auth_storage") if isinstance(features, dict) else None
+    if encrypted_keyring is not None and not isinstance(encrypted_keyring, bool):
+        return None
+    provider = config.get("model_provider")
+    if provider is not None and not isinstance(provider, str):
+        return None
+    provider_may_own_auth = (
+        isinstance(provider, str) and provider != "openai"
+    ) or any(key in config for key in ("profile", "profiles"))
+    return CodexSystemAuthPolicy(
+        os.name == "nt" if encrypted_keyring is None else encrypted_keyring,
+        provider_may_own_auth,
+    )
+
+
 def codex_source_home(repo: Path) -> Path | None:
     raw = os.environ.get("CODEX_HOME", "").strip()
     try:
@@ -7020,9 +7068,11 @@ def load_codex_auth_fallback_route(
 AUTH_STATUS_TIMEOUT_SECONDS = 10
 
 
-def codex_reviewer_keyring_backend_flag() -> str:
-    enabled = os.name == "nt"
-    return f"features.secret_auth_storage={'true' if enabled else 'false'}"
+def codex_reviewer_keyring_backend_flag() -> str | None:
+    policy = codex_system_auth_policy()
+    if policy is None:
+        return None
+    return f"features.secret_auth_storage={'true' if policy.encrypted_keyring else 'false'}"
 
 
 def run_auth_status_probe(
@@ -7057,11 +7107,14 @@ def codex_subscription_login_missing(
 ) -> bool:
     if env is None:
         env = safe_engine_env(repo, [Path(codex_bin).parent], engine="codex")
+    backend_flag = codex_reviewer_keyring_backend_flag()
+    if backend_flag is None:
+        return False
     command = [
         codex_bin,
         *auth_flags,
         "-c",
-        codex_reviewer_keyring_backend_flag(),
+        backend_flag,
         "login",
         "status",
     ]
@@ -7089,6 +7142,9 @@ def codex_environment_auth_present(
 ) -> bool:
     if env is None:
         env = safe_engine_env(repo, [Path(codex_bin).parent], engine="codex")
+    system_policy = codex_system_auth_policy()
+    if system_policy is None or system_policy.provider_may_own_auth:
+        return True
     has_codex_api_key = bool(env.get("CODEX_API_KEY", "").strip())
     policy = codex_startup_auth_policy(
         repo, codex_bin, safe_temp_root(repo, engine="codex"),
