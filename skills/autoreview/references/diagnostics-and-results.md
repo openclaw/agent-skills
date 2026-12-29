@@ -135,6 +135,16 @@ without scoring that pair.
   reviewer execution, and output failures may produce no new status. Absence never
   means a clean verdict.
 
+### Native CLI receipts
+
+The separately built [native development CLI](https://github.com/openclaw/autoreview)
+uses its own exported skill. In a real CLI run with `--status-output`, it can
+record `build` with the executable SHA-256 when readable, and `reviewed_scope`
+with the captured mode, available base and head, and source-evidence SHA-256.
+Compare the executable with `--build-info` and the recorded commits with the
+intended range. Use the terminal `status` for the outcome. Build and scope are
+self-reported and can be absent when capture fails or the run ends early.
+
 ## Preflight summary
 
 `--preflight-output PATH --preflight-repo owner/repository` writes one raw
