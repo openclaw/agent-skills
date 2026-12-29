@@ -72,6 +72,9 @@ compare installed files with that source. The helper's `--version` can confirm i
 content hash, but does not establish archive or release provenance. Neither mode
 verifies a release signature for you.
 
+Use the Python version required by the pinned source. The current Autoreview
+helper requires Python 3.11 or later. The minimum for `v0.9.1` is Python 3.10.
+
 Run the helper from the Git project being reviewed, not from the source archive:
 
 ```sh
@@ -84,7 +87,7 @@ python3 /path/to/shared-skills/autoreview/scripts/autoreview \
 On Windows, use `python` or the installed `scripts/autoreview.ps1` launcher.
 Both PowerShell launchers search native Python applications without importing
 PowerShell modules for missing candidates. They try `py -3`, `python3`, then
-`python`, and require Python 3.11 or newer.
+`python`.
 Existing native flags, executable selection, and trust checks still apply.
 Help does not contact a model. Dry-run checks source preparation and local
 executable capabilities; it does not prove model access or sandbox execution.
