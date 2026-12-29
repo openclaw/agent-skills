@@ -1,5 +1,5 @@
 import {
-  expandMemoryCitationEvents,
+  compactText,
   hasImageExtension,
   imageAttachmentsFromContent,
   isImageSource,
@@ -110,6 +110,117 @@ function imagesFromMessageMedia(message: Record<string, unknown>): SessionImage[
   return images;
 }
 
+function textFromPiBlocks(blocks: unknown[]): string {
+  const parts: string[] = [];
+  for (const block of blocks) {
+    if (typeof block === "string") {
+      const text = block.trim();
+      if (text) {
+        parts.push(text);
+      }
+      continue;
+    }
+    if (!isRecord(block) || stringValue(block.type) !== "text") {
+      continue;
+    }
+    const text = stringValue(block.text);
+    if (text) {
+      parts.push(text);
+    }
+  }
+  return compactText(parts);
+}
+
+function trailingMemoryCitations(text: string): { text: string; citations: string[] } | undefined {
+  const citationPattern = /<oai-mem-citation>[\s\S]*?<\/oai-mem-citation>/gu;
+  const matches = [...text.matchAll(citationPattern)];
+  if (!matches.length) {
+    return undefined;
+  }
+  let footerStart = text.length;
+  const citations: string[] = [];
+  for (let index = matches.length - 1; index >= 0; index -= 1) {
+    const match = matches[index];
+    const matchEnd = match.index + match[0].length;
+    if (text.slice(matchEnd, footerStart).trim()) {
+      break;
+    }
+    citations.unshift(match[0].trim());
+    footerStart = match.index;
+  }
+  if (!citations.length) {
+    return undefined;
+  }
+  return {
+    text: text
+      .slice(0, footerStart)
+      .replace(/\n{3,}/gu, "\n\n")
+      .trim(),
+    citations,
+  };
+}
+
+function expandPiMemoryCitations(events: SessionEvent[]): SessionEvent[] {
+  const combined = compactText(
+    events
+      .filter((event) => event.kind === "message" && event.role === "assistant")
+      .map((event) => event.text),
+  );
+  const footer = trailingMemoryCitations(combined);
+  if (!footer) {
+    return events;
+  }
+
+  const pending = [...footer.citations];
+  const stripped = new Map<number, { text: string; citations: string[] }>();
+  for (let index = events.length - 1; index >= 0 && pending.length; index -= 1) {
+    const event = events[index];
+    if (event.kind !== "message" || event.role !== "assistant") {
+      continue;
+    }
+    const segmentFooter = trailingMemoryCitations(event.text);
+    if (!segmentFooter) {
+      if (event.text.trim()) {
+        break;
+      }
+      continue;
+    }
+    const taken = segmentFooter.citations;
+    if (taken.length > pending.length || taken.some((citation, offset) => citation !== pending[pending.length - taken.length + offset])) {
+      break;
+    }
+    pending.splice(pending.length - taken.length, taken.length);
+    stripped.set(index, { text: segmentFooter.text, citations: taken });
+  }
+  if (pending.length) {
+    return events;
+  }
+
+  const result: SessionEvent[] = [];
+  for (const [index, event] of events.entries()) {
+    const replacement = stripped.get(index);
+    if (!replacement) {
+      result.push(event);
+      continue;
+    }
+    if (replacement.text || event.images?.length) {
+      result.push({ ...event, text: replacement.text });
+    }
+    for (const [citationIndex, citation] of replacement.citations.entries()) {
+      result.push({
+        id: `${event.id}-memory-${citationIndex + 1}`,
+        kind: "memory",
+        role: "memory",
+        title: "Memory note",
+        text: citation,
+        timestamp: event.timestamp,
+        raw: event.raw,
+      });
+    }
+  }
+  return result;
+}
+
 function eventsFromMessage(record: JsonlRecord, entry: Record<string, unknown>): SessionEvent[] {
   const message = isRecord(entry.message) ? entry.message : undefined;
   if (!message) {
@@ -171,7 +282,7 @@ function eventsFromMessage(record: JsonlRecord, entry: Record<string, unknown>):
 
   if (!Array.isArray(content)) {
     const images = [...imageAttachmentsFromContent(content), ...mediaImages];
-    const text = textFromContentBlocks(content);
+    const text = typeof content === "string" ? compactText([content]) : "";
     if (text || images.length > 0) {
       events.push({
         id: baseId,
@@ -184,7 +295,7 @@ function eventsFromMessage(record: JsonlRecord, entry: Record<string, unknown>):
         raw: entry,
       });
     }
-    return events;
+    return expandPiMemoryCitations(events);
   }
 
   const segment: unknown[] = [];
@@ -196,7 +307,7 @@ function eventsFromMessage(record: JsonlRecord, entry: Record<string, unknown>):
       return;
     }
     const blocks = segment.splice(0);
-    const text = textFromContentBlocks(blocks);
+    const text = textFromPiBlocks(blocks);
     const images = imageAttachmentsFromContent(blocks);
     if (!text && !images.length) {
       return;
@@ -254,7 +365,7 @@ function eventsFromMessage(record: JsonlRecord, entry: Record<string, unknown>):
 
   flushMessage();
   attachMediaImages();
-  return events;
+  return expandPiMemoryCitations(events);
 }
 
 export const piOpenClawImporter: SessionImporter = {
@@ -322,7 +433,7 @@ export const piOpenClawImporter: SessionImporter = {
       title,
       sourcePath,
       meta,
-      events: expandMemoryCitationEvents(events),
+      events,
       warnings,
     };
   },

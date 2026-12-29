@@ -242,6 +242,64 @@ ${viewerStyles}</style>
       return cleanImageMarkerText(block.text ?? block.content ?? block.output ?? "", hasImages);
     }));
   };
+  const piTextBlocks = (content) => {
+    if (typeof content === "string") return String(content).trim();
+    if (!Array.isArray(content)) return "";
+    return compact(content.map((block) => {
+      if (typeof block === "string") return block;
+      if (!isObject(block) || block.type !== "text") return "";
+      return block.text ?? "";
+    }));
+  };
+  const trailingMemoryCitations = (text) => {
+    const value = String(text ?? "");
+    const pattern = /<oai-mem-citation>[\\s\\S]*?<\\/oai-mem-citation>/gu;
+    const matches = [...value.matchAll(pattern)];
+    if (!matches.length) return undefined;
+    let footerStart = value.length;
+    const citations = [];
+    for (let index = matches.length - 1; index >= 0; index -= 1) {
+      const match = matches[index];
+      const matchEnd = match.index + match[0].length;
+      if (value.slice(matchEnd, footerStart).trim()) break;
+      citations.unshift(match[0].trim());
+      footerStart = match.index;
+    }
+    if (!citations.length) return undefined;
+    return { text: value.slice(0, footerStart).replace(/\\n{3,}/gu, "\\n\\n").trim(), citations };
+  };
+  const expandPiMemoryCitations = (events) => {
+    const combined = compact(events.filter((event) => event.kind === "message" && event.role === "assistant").map((event) => event.text));
+    const footer = trailingMemoryCitations(combined);
+    if (!footer) return events;
+    const pending = [...footer.citations];
+    const stripped = new Map();
+    for (let index = events.length - 1; index >= 0 && pending.length; index -= 1) {
+      const event = events[index];
+      if (event.kind !== "message" || event.role !== "assistant") continue;
+      const segmentFooter = trailingMemoryCitations(event.text);
+      if (!segmentFooter) {
+        if (String(event.text ?? "").trim()) break;
+        continue;
+      }
+      const taken = segmentFooter.citations;
+      if (taken.length > pending.length || taken.some((citation, offset) => citation !== pending[pending.length - taken.length + offset])) break;
+      pending.splice(pending.length - taken.length, taken.length);
+      stripped.set(index, { text: segmentFooter.text, citations: taken });
+    }
+    if (pending.length) return events;
+    const result = [];
+    events.forEach((event, index) => {
+      const replacement = stripped.get(index);
+      if (!replacement) {
+        result.push(event);
+        return;
+      }
+      if (replacement.text || event.images?.length) result.push({ ...event, text: replacement.text });
+      replacement.citations.forEach((citation, citationIndex) => result.push({ id: event.id + "-memory-" + (citationIndex + 1), kind: "memory", role: "memory", title: "Memory note", text: citation, timestamp: event.timestamp, raw: event.raw }));
+    });
+    return result;
+  };
   const isTurnAbortedText = (text) => {
     const trimmed = String(text ?? "").trim();
     return /^<turn_aborted>[\\s\\S]*<\\/turn_aborted>$/u.test(trimmed)
@@ -334,20 +392,20 @@ ${viewerStyles}</style>
         } else {
           const baseId = String(v.id ?? "e" + record.line);
           const media = mediaImages(m);
-          const startIndex = events.length;
+          const messageEvents = [];
           const attachMediaImages = () => {
             if (!media.length) return;
-            const firstMessage = events.slice(startIndex).find((event) => event.kind === "message");
+            const firstMessage = messageEvents.find((event) => event.kind === "message");
             if (firstMessage) {
               firstMessage.images = [...(firstMessage.images ?? []), ...media];
               return;
             }
-            events.splice(startIndex, 0, { id: baseId, kind: "message", role: m.role, title: String(m.role ?? "message"), text: "", images: media, timestamp: v.timestamp, raw: v });
+            messageEvents.unshift({ id: baseId, kind: "message", role: m.role, title: String(m.role ?? "message"), text: "", images: media, timestamp: v.timestamp, raw: v });
           };
           if (!Array.isArray(m.content)) {
             const images = [...imageBlocks(m.content), ...media];
-            const text = textBlocks(m.content);
-            if (text || images.length) events.push({ id: baseId, kind: "message", role: m.role, title: String(m.role ?? "message"), text, images: images.length ? images : undefined, timestamp: v.timestamp, raw: v });
+            const text = piTextBlocks(m.content);
+            if (text || images.length) messageEvents.push({ id: baseId, kind: "message", role: m.role, title: String(m.role ?? "message"), text, images: images.length ? images : undefined, timestamp: v.timestamp, raw: v });
           } else {
             const segment = [];
             let messageIndex = 0;
@@ -355,9 +413,9 @@ ${viewerStyles}</style>
               if (!segment.length) return;
               const blocks = segment.splice(0);
               const images = imageBlocks(blocks);
-              const text = textBlocks(blocks);
+              const text = piTextBlocks(blocks);
               if (!text && !images.length) return;
-              events.push({ id: messageIndex ? baseId + "-text-" + messageIndex : baseId, kind: "message", role: m.role, title: String(m.role ?? "message"), text, images: images.length ? images : undefined, timestamp: v.timestamp, raw: messageIndex ? blocks : v });
+              messageEvents.push({ id: messageIndex ? baseId + "-text-" + messageIndex : baseId, kind: "message", role: m.role, title: String(m.role ?? "message"), text, images: images.length ? images : undefined, timestamp: v.timestamp, raw: messageIndex ? blocks : v });
               messageIndex++;
             };
             for (const block of m.content) {
@@ -366,12 +424,13 @@ ${viewerStyles}</style>
                 continue;
               }
               flushMessage();
-              if (block.type === "thinking" && (block.thinking ?? block.text)) events.push({ id: baseId + "-thinking-" + events.length, kind: "reasoning", title: "thinking", text: block.thinking ?? block.text, timestamp: v.timestamp, raw: block });
-              if (block.type === "toolCall") events.push({ id: baseId + "-tool-" + events.length, kind: "tool_call", title: "tool call: " + (block.name ?? "tool"), text: pretty(block.arguments ?? block.input), timestamp: v.timestamp, callId: block.id, toolName: block.name, status: "running", raw: block });
+              if (block.type === "thinking" && (block.thinking ?? block.text)) messageEvents.push({ id: baseId + "-thinking-" + messageEvents.length, kind: "reasoning", title: "thinking", text: block.thinking ?? block.text, timestamp: v.timestamp, raw: block });
+              if (block.type === "toolCall") messageEvents.push({ id: baseId + "-tool-" + messageEvents.length, kind: "tool_call", title: "tool call: " + (block.name ?? "tool"), text: pretty(block.arguments ?? block.input), timestamp: v.timestamp, callId: block.id, toolName: block.name, status: "running", raw: block });
             }
             flushMessage();
             attachMediaImages();
           }
+          events.push(...expandPiMemoryCitations(messageEvents));
         }
         continue;
       }
@@ -407,7 +466,7 @@ ${viewerStyles}</style>
         flushMessage();
       }
     }
-    return { format, title: meta.id || meta.summary || name, meta, events: expandMemoryCitations(events), warnings: [] };
+    return { format, title: meta.id || meta.summary || name, meta, events: format === "pi-openclaw" ? events : expandMemoryCitations(events), warnings: [] };
   };
   const indexEvent = (event) => {
     const imageText = Array.isArray(event.images) ? event.images.map((image) => [image.alt, image.detail, image.src].join(" ")).join("\\n") : "";

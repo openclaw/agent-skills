@@ -822,10 +822,11 @@ test("Pi/OpenClaw keeps message-level media on the message that owns it", () => 
   ]);
   for (const embedMode of ["normalized", "raw"] as const) {
     const html = buildSessionViewerHtml(doc, { embedMode, rawText });
-    const rendered = renderViewer(html).get("events")!.innerHTML;
-    const kinds = [...rendered.matchAll(/data-kind="([^"]+)"/gu)]
-      .map((match) => match[1]).filter((kind) => kind !== "work");
-    assert.deepEqual(kinds, doc.events.map((event) => event.kind));
+    const cards = renderedCards(html);
+    assert.deepEqual(cards.map((card) => card.kind), doc.events.map((event) => event.kind));
+    assert.doesNotMatch(cards[0].html, /href="\/tmp\/later\.png"/u);
+    assert.match(cards[1].html, /href="\/tmp\/later\.png"/u);
+    assert.doesNotMatch(cards[2].html, /href="\/tmp\/later\.png"/u);
   }
 });
 
@@ -945,6 +946,13 @@ function renderViewer(html: string) {
   return elements;
 }
 
+function renderedCards(html: string): Array<{ kind: string; html: string }> {
+  const rendered = renderViewer(html).get("events")!.innerHTML;
+  return [...rendered.matchAll(/<(?:article class="event[^"]*"|div class="work-item")[^>]*data-kind="([^"]+)"[\s\S]*?(?=<(?:article class="event|div class="work-item")|$)/gu)]
+    .map((match) => ({ kind: match[1], html: match[0] }))
+    .filter((card) => card.kind !== "work");
+}
+
 test("Pi/OpenClaw keeps text and images with their segments across thinking and tools", () => {
   const image = (name: string) => ({ type: "image", url: "https://example.test/" + name + ".png" });
   const rawText = [
@@ -976,10 +984,135 @@ test("Pi/OpenClaw keeps text and images with their segments across thinking and 
   assert.deepEqual(doc.events[0].raw, JSON.parse(rawText.split("\n")[1]));
   for (const embedMode of ["normalized", "raw"] as const) {
     const html = buildSessionViewerHtml(doc, { embedMode, rawText });
-    const rendered = renderViewer(html).get("events")!.innerHTML;
-    const kinds = [...rendered.matchAll(/data-kind="([^"]+)"/gu)]
-      .map((match) => match[1]).filter((kind) => kind !== "work");
-    assert.deepEqual(kinds, doc.events.map((event) => event.kind));
+    const cards = renderedCards(html);
+    assert.deepEqual(cards.map((card) => card.kind), doc.events.map((event) => event.kind));
+    assert.match(cards[0].html, /href="https:\/\/example\.test\/first\.png"/u);
+    assert.doesNotMatch(cards[0].html, /href="https:\/\/example\.test\/last\.png"/u);
+    assert.match(cards[3].html, /href="https:\/\/example\.test\/last\.png"/u);
+    assert.doesNotMatch(cards[3].html, /href="https:\/\/example\.test\/first\.png"/u);
+  }
+});
+
+test("Pi/OpenClaw shows a tool call before later assistant text", () => {
+  const rawText = [
+    JSON.stringify({ type: "session", id: "openclaw-session" }),
+    JSON.stringify({
+      type: "message",
+      id: "m1",
+      message: {
+        role: "assistant",
+        content: [
+          { type: "toolCall", id: "call", name: "read", arguments: { path: "a.ts" } },
+          { type: "text", text: "after the tool" },
+        ],
+      },
+    }),
+  ].join("\n");
+  const doc = parse(rawText);
+  assert.deepEqual(doc.events.map((event) => [event.kind, event.text]), [
+    ["tool_call", JSON.stringify({ path: "a.ts" }, null, 2)],
+    ["message", "after the tool"],
+  ]);
+  for (const embedMode of ["normalized", "raw"] as const) {
+    const html = buildSessionViewerHtml(doc, { embedMode, rawText });
+    const cards = renderedCards(html);
+    assert.deepEqual(cards.map((card) => card.kind), ["tool_call", "message"]);
+    assert.match(cards[1].html, /after the tool/u);
+  }
+});
+
+test("Pi/OpenClaw keeps literal image labels beside attached images", () => {
+  const rawText = [
+    JSON.stringify({ type: "session", id: "openclaw-session" }),
+    JSON.stringify({
+      type: "message",
+      id: "m1",
+      message: {
+        role: "assistant",
+        content: [
+          { type: "text", text: "[Image #2 is the approved design] Keep it." },
+          { type: "image", url: "https://example.test/design.png" },
+        ],
+      },
+    }),
+  ].join("\n");
+  const doc = parse(rawText);
+  assert.equal(doc.events[0]?.text, "[Image #2 is the approved design] Keep it.");
+  assert.equal(doc.events[0]?.images?.[0]?.src, "https://example.test/design.png");
+  for (const embedMode of ["normalized", "raw"] as const) {
+    const html = buildSessionViewerHtml(doc, { embedMode, rawText });
+    const cards = renderedCards(html);
+    assert.equal(cards[0]?.kind, "message");
+    assert.match(cards[0].html, /\[Image #2 is the approved design\] Keep it\./u);
+    assert.match(cards[0].html, /href="https:\/\/example\.test\/design\.png"/u);
+  }
+});
+
+test("Pi/OpenClaw keeps quoted memory citations and images when later text follows", () => {
+  const quoted = "<oai-mem-citation>quoted</oai-mem-citation>";
+  const rawText = [
+    JSON.stringify({ type: "session", id: "openclaw-session" }),
+    JSON.stringify({
+      type: "message",
+      id: "m1",
+      message: {
+        role: "assistant",
+        content: [
+          { type: "image", url: "https://example.test/quote.png" },
+          { type: "text", text: quoted },
+          { type: "toolCall", id: "call", name: "read", arguments: {} },
+          { type: "text", text: "This was an example." },
+        ],
+      },
+    }),
+  ].join("\n");
+  const doc = parse(rawText);
+  assert.deepEqual(doc.events.map((event) => [event.kind, event.text, event.images?.[0]?.src]), [
+    ["message", quoted, "https://example.test/quote.png"],
+    ["tool_call", "{}", undefined],
+    ["message", "This was an example.", undefined],
+  ]);
+  for (const embedMode of ["normalized", "raw"] as const) {
+    const html = buildSessionViewerHtml(doc, { embedMode, rawText });
+    const cards = renderedCards(html);
+    assert.deepEqual(cards.map((card) => card.kind), ["message", "tool_call", "message"]);
+    assert.match(cards[0].html, /&lt;oai-mem-citation&gt;quoted&lt;\/oai-mem-citation&gt;/u);
+    assert.match(cards[0].html, /href="https:\/\/example\.test\/quote\.png"/u);
+    assert.match(cards[2].html, /This was an example\./u);
+  }
+});
+
+test("Pi/OpenClaw still collapses a genuine trailing memory footer and keeps images", () => {
+  const footer = "<oai-mem-citation>footer</oai-mem-citation>";
+  const rawText = [
+    JSON.stringify({ type: "session", id: "openclaw-session" }),
+    JSON.stringify({
+      type: "message",
+      id: "m1",
+      message: {
+        role: "assistant",
+        content: [
+          { type: "text", text: "Done." },
+          { type: "toolCall", id: "call", name: "read", arguments: {} },
+          { type: "image", url: "https://example.test/footer.png" },
+          { type: "text", text: footer },
+        ],
+      },
+    }),
+  ].join("\n");
+  const doc = parse(rawText);
+  assert.deepEqual(doc.events.map((event) => [event.kind, event.text, event.images?.[0]?.src]), [
+    ["message", "Done.", undefined],
+    ["tool_call", "{}", undefined],
+    ["message", "", "https://example.test/footer.png"],
+    ["memory", footer, undefined],
+  ]);
+  for (const embedMode of ["normalized", "raw"] as const) {
+    const html = buildSessionViewerHtml(doc, { embedMode, rawText });
+    const cards = renderedCards(html);
+    assert.deepEqual(cards.map((card) => card.kind), ["message", "tool_call", "message", "memory"]);
+    assert.match(cards[2].html, /href="https:\/\/example\.test\/footer\.png"/u);
+    assert.match(cards[3].html, /&lt;oai-mem-citation&gt;footer&lt;\/oai-mem-citation&gt;/u);
   }
 });
 
