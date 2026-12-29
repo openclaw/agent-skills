@@ -1,6 +1,5 @@
 import {
   compactText,
-  expandMemoryCitationEvents,
   hasImageExtension,
   imageAttachmentsFromContent,
   isImageSource,
@@ -111,6 +110,117 @@ function imagesFromMessageMedia(message: Record<string, unknown>): SessionImage[
   return images;
 }
 
+function textFromPiBlocks(blocks: unknown[]): string {
+  const parts: string[] = [];
+  for (const block of blocks) {
+    if (typeof block === "string") {
+      const text = block.trim();
+      if (text) {
+        parts.push(text);
+      }
+      continue;
+    }
+    if (!isRecord(block) || stringValue(block.type) !== "text") {
+      continue;
+    }
+    const text = stringValue(block.text);
+    if (text) {
+      parts.push(text);
+    }
+  }
+  return compactText(parts);
+}
+
+function trailingMemoryCitations(text: string): { text: string; citations: string[] } | undefined {
+  const citationPattern = /<oai-mem-citation>[\s\S]*?<\/oai-mem-citation>/gu;
+  const matches = [...text.matchAll(citationPattern)];
+  if (!matches.length) {
+    return undefined;
+  }
+  let footerStart = text.length;
+  const citations: string[] = [];
+  for (let index = matches.length - 1; index >= 0; index -= 1) {
+    const match = matches[index];
+    const matchEnd = match.index + match[0].length;
+    if (text.slice(matchEnd, footerStart).trim()) {
+      break;
+    }
+    citations.unshift(match[0].trim());
+    footerStart = match.index;
+  }
+  if (!citations.length) {
+    return undefined;
+  }
+  return {
+    text: text
+      .slice(0, footerStart)
+      .replace(/\n{3,}/gu, "\n\n")
+      .trim(),
+    citations,
+  };
+}
+
+function expandPiMemoryCitations(events: SessionEvent[]): SessionEvent[] {
+  const combined = compactText(
+    events
+      .filter((event) => event.kind === "message" && event.role === "assistant")
+      .map((event) => event.text),
+  );
+  const footer = trailingMemoryCitations(combined);
+  if (!footer) {
+    return events;
+  }
+
+  const pending = [...footer.citations];
+  const stripped = new Map<number, { text: string; citations: string[] }>();
+  for (let index = events.length - 1; index >= 0 && pending.length; index -= 1) {
+    const event = events[index];
+    if (event.kind !== "message" || event.role !== "assistant") {
+      continue;
+    }
+    const segmentFooter = trailingMemoryCitations(event.text);
+    if (!segmentFooter) {
+      if (event.text.trim()) {
+        break;
+      }
+      continue;
+    }
+    const taken = segmentFooter.citations;
+    if (taken.length > pending.length || taken.some((citation, offset) => citation !== pending[pending.length - taken.length + offset])) {
+      break;
+    }
+    pending.splice(pending.length - taken.length, taken.length);
+    stripped.set(index, { text: segmentFooter.text, citations: taken });
+  }
+  if (pending.length) {
+    return events;
+  }
+
+  const result: SessionEvent[] = [];
+  for (const [index, event] of events.entries()) {
+    const replacement = stripped.get(index);
+    if (!replacement) {
+      result.push(event);
+      continue;
+    }
+    if (replacement.text || event.images?.length) {
+      result.push({ ...event, text: replacement.text });
+    }
+    for (const [citationIndex, citation] of replacement.citations.entries()) {
+      result.push({
+        id: `${event.id}-memory-${citationIndex + 1}`,
+        kind: "memory",
+        role: "memory",
+        title: "Memory note",
+        text: citation,
+        timestamp: event.timestamp,
+        raw: event.raw,
+      });
+    }
+  }
+  return result;
+}
+
 function eventsFromMessage(record: JsonlRecord, entry: Record<string, unknown>): SessionEvent[] {
   const message = isRecord(entry.message) ? entry.message : undefined;
   if (!message) {
@@ -146,71 +256,116 @@ function eventsFromMessage(record: JsonlRecord, entry: Record<string, unknown>):
 
   const events: SessionEvent[] = [];
   const content = message.content;
-  const textParts: string[] = [];
-  const images = [...imageAttachmentsFromContent(content), ...imagesFromMessageMedia(message)];
-  if (typeof content === "string") {
-    textParts.push(content);
-  } else if (Array.isArray(content)) {
-    let blockIndex = 0;
-    for (const block of content) {
-      if (!isRecord(block)) {
-        continue;
-      }
-      const type = stringValue(block.type);
-      if (type === "text") {
-        const text = stringValue(block.text);
-        if (text) {
-          textParts.push(text);
-        }
-        continue;
-      }
-      if (type === "thinking") {
-        const text = stringValue(block.thinking) ?? stringValue(block.text);
-        if (!text) {
-          continue;
-        }
-        events.push({
-          id: `${baseId}-thinking-${blockIndex++}`,
-          kind: "reasoning",
-          title: "thinking",
-          text,
-          timestamp,
-          raw: block,
-        });
-        continue;
-      }
-      if (type === "toolCall") {
-        const name = stringValue(block.name) ?? "toolCall";
-        events.push({
-          id: `${baseId}-tool-${blockIndex++}`,
-          kind: "tool_call",
-          title: `tool call: ${name}`,
-          text: pretty(block.arguments ?? block.input),
-          timestamp,
-          callId: stringValue(block.id),
-          toolName: name,
-          status: "running",
-          raw: block,
-        });
-        continue;
-      }
-    }
-  }
+  const mediaImages = imagesFromMessageMedia(message);
+  const messageKind = role === "system" ? "system" : "message";
 
-  const text = compactText(textParts);
-  if (text || images.length > 0) {
+  function attachMediaImages() {
+    if (!mediaImages.length) {
+      return;
+    }
+    const firstMessage = events.find((event) => event.kind === "message" || event.kind === "system");
+    if (firstMessage) {
+      firstMessage.images = [...(firstMessage.images ?? []), ...mediaImages];
+      return;
+    }
     events.unshift({
       id: baseId,
-      kind: role === "system" ? "system" : "message",
+      kind: messageKind,
+      role,
+      title: role,
+      text: "",
+      images: mediaImages,
+      timestamp,
+      raw: entry,
+    });
+  }
+
+  if (!Array.isArray(content)) {
+    const images = [...imageAttachmentsFromContent(content), ...mediaImages];
+    const text = typeof content === "string" ? compactText([content]) : "";
+    if (text || images.length > 0) {
+      events.push({
+        id: baseId,
+        kind: messageKind,
+        role,
+        title: role,
+        text,
+        images: images.length ? images : undefined,
+        timestamp,
+        raw: entry,
+      });
+    }
+    return expandPiMemoryCitations(events);
+  }
+
+  const segment: unknown[] = [];
+  let messageIndex = 0;
+  let blockIndex = 0;
+
+  function flushMessage() {
+    if (!segment.length) {
+      return;
+    }
+    const blocks = segment.splice(0);
+    const text = textFromPiBlocks(blocks);
+    const images = imageAttachmentsFromContent(blocks);
+    if (!text && !images.length) {
+      return;
+    }
+    events.push({
+      id: messageIndex ? `${baseId}-text-${messageIndex}` : baseId,
+      kind: messageKind,
       role,
       title: role,
       text,
       images: images.length ? images : undefined,
       timestamp,
-      raw: entry,
+      raw: messageIndex ? blocks : entry,
+    });
+    messageIndex++;
+  }
+
+  for (const block of content) {
+    if (!isRecord(block) || (block.type !== "thinking" && block.type !== "toolCall")) {
+      if (isRecord(block) || typeof block === "string") {
+        segment.push(block);
+      }
+      continue;
+    }
+    flushMessage();
+    const type = stringValue(block.type);
+    if (type === "thinking") {
+      const text = stringValue(block.thinking) ?? stringValue(block.text);
+      if (!text) {
+        continue;
+      }
+      events.push({
+        id: `${baseId}-thinking-${blockIndex++}`,
+        kind: "reasoning",
+        title: "thinking",
+        text,
+        timestamp,
+        raw: block,
+      });
+      continue;
+    }
+    const name = stringValue(block.name) ?? "toolCall";
+    events.push({
+      id: `${baseId}-tool-${blockIndex++}`,
+      kind: "tool_call",
+      title: `tool call: ${name}`,
+      text: pretty(block.arguments ?? block.input),
+      timestamp,
+      callId: stringValue(block.id),
+      toolName: name,
+      status: "running",
+      raw: block,
     });
   }
-  return events;
+
+  flushMessage();
+  attachMediaImages();
+  return expandPiMemoryCitations(events);
 }
 
 export const piOpenClawImporter: SessionImporter = {
@@ -278,7 +433,7 @@ export const piOpenClawImporter: SessionImporter = {
       title,
       sourcePath,
       meta,
-      events: expandMemoryCitationEvents(events),
+      events,
       warnings,
     };
   },
