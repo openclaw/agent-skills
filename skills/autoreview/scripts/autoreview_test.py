@@ -285,6 +285,7 @@ class AutoreviewCursorTests(unittest.TestCase):
             "task", "local", None, AUTOREVIEW.ReviewChunk("change"), "", "", (1, 2),
         )
         self.assertIn(json.dumps(AUTOREVIEW.PROVIDER_SCHEMA), prompt)
+        self.assertIn("Auto Review verifies the Git scope", prompt)
         self.assertIn("independent, complete assignment", prompt)
         self.assertIn("no shared conversation or future evidence batch", prompt)
 

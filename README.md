@@ -126,8 +126,8 @@ Shared agent workflows: install or symlink https://github.com/openclaw/agent-ski
 
 ## Shared Autoreview
 
-Autoreview and its test harness require Python 3.11 or later.
-Install autoreview once with `node scripts/install-skills.cjs autoreview`. The
+This repository’s Autoreview helper and test harness require Python 3.11 or later.
+Install the shared skill once with `node scripts/install-skills.cjs autoreview`. The
 default `~/.agents/skills/autoreview` symlink serves every repository. On Windows,
 add `--mode copy` if directory symlinks are unavailable.
 
@@ -150,11 +150,14 @@ see [reversible byte escapes](skills/autoreview/references/git-and-context.md#le
 For pinned source archives, upgrade/rollback steps, and copy-versus-symlink
 identity limits, see [source installation](docs/RELEASING.md#installing-a-pinned-source).
 
-To compare installed helper content, run
-`python3 ~/.agents/skills/autoreview/scripts/autoreview --version` (use your
-custom install path when applicable). The output is `autoreview source-sha256:`
+To compare installed Python helper content, run
+`python3 ~/.agents/skills/autoreview/scripts/autoreview --version` (use your custom
+install path when applicable). The output is `autoreview source-sha256:`
 followed by the helper's SHA-256. It does not identify a release or the full skill
 and does not read configuration, invoke Git or a reviewer, or write reports.
+
+For the separately built native development CLI, use the skill exported by that
+build and check its [review receipt](skills/autoreview/references/diagnostics-and-results.md#native-cli-receipts).
 
 ## Zero-Setup Repos
 
