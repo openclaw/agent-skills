@@ -1,5 +1,4 @@
 import {
-  compactText,
   expandMemoryCitationEvents,
   hasImageExtension,
   imageAttachmentsFromContent,
@@ -146,70 +145,115 @@ function eventsFromMessage(record: JsonlRecord, entry: Record<string, unknown>):
 
   const events: SessionEvent[] = [];
   const content = message.content;
-  const textParts: string[] = [];
-  const images = [...imageAttachmentsFromContent(content), ...imagesFromMessageMedia(message)];
-  if (typeof content === "string") {
-    textParts.push(content);
-  } else if (Array.isArray(content)) {
-    let blockIndex = 0;
-    for (const block of content) {
-      if (!isRecord(block)) {
-        continue;
-      }
-      const type = stringValue(block.type);
-      if (type === "text") {
-        const text = stringValue(block.text);
-        if (text) {
-          textParts.push(text);
-        }
-        continue;
-      }
-      if (type === "thinking") {
-        const text = stringValue(block.thinking) ?? stringValue(block.text);
-        if (!text) {
-          continue;
-        }
-        events.push({
-          id: `${baseId}-thinking-${blockIndex++}`,
-          kind: "reasoning",
-          title: "thinking",
-          text,
-          timestamp,
-          raw: block,
-        });
-        continue;
-      }
-      if (type === "toolCall") {
-        const name = stringValue(block.name) ?? "toolCall";
-        events.push({
-          id: `${baseId}-tool-${blockIndex++}`,
-          kind: "tool_call",
-          title: `tool call: ${name}`,
-          text: pretty(block.arguments ?? block.input),
-          timestamp,
-          callId: stringValue(block.id),
-          toolName: name,
-          status: "running",
-          raw: block,
-        });
-        continue;
-      }
-    }
-  }
+  const mediaImages = imagesFromMessageMedia(message);
+  const messageKind = role === "system" ? "system" : "message";
 
-  const text = compactText(textParts);
-  if (text || images.length > 0) {
+  function attachMediaImages() {
+    if (!mediaImages.length) {
+      return;
+    }
+    const firstMessage = events.find((event) => event.kind === "message" || event.kind === "system");
+    if (firstMessage) {
+      firstMessage.images = [...(firstMessage.images ?? []), ...mediaImages];
+      return;
+    }
     events.unshift({
       id: baseId,
-      kind: role === "system" ? "system" : "message",
+      kind: messageKind,
+      role,
+      title: role,
+      text: "",
+      images: mediaImages,
+      timestamp,
+      raw: entry,
+    });
+  }
+
+  if (!Array.isArray(content)) {
+    const images = [...imageAttachmentsFromContent(content), ...mediaImages];
+    const text = textFromContentBlocks(content);
+    if (text || images.length > 0) {
+      events.push({
+        id: baseId,
+        kind: messageKind,
+        role,
+        title: role,
+        text,
+        images: images.length ? images : undefined,
+        timestamp,
+        raw: entry,
+      });
+    }
+    return events;
+  }
+
+  const segment: unknown[] = [];
+  let messageIndex = 0;
+  let blockIndex = 0;
+
+  function flushMessage() {
+    if (!segment.length) {
+      return;
+    }
+    const blocks = segment.splice(0);
+    const text = textFromContentBlocks(blocks);
+    const images = imageAttachmentsFromContent(blocks);
+    if (!text && !images.length) {
+      return;
+    }
+    events.push({
+      id: messageIndex ? `${baseId}-text-${messageIndex}` : baseId,
+      kind: messageKind,
       role,
       title: role,
       text,
       images: images.length ? images : undefined,
       timestamp,
-      raw: entry,
+      raw: messageIndex ? blocks : entry,
+    });
+    messageIndex++;
+  }
+
+  for (const block of content) {
+    if (!isRecord(block) || (block.type !== "thinking" && block.type !== "toolCall")) {
+      if (isRecord(block) || typeof block === "string") {
+        segment.push(block);
+      }
+      continue;
+    }
+    flushMessage();
+    const type = stringValue(block.type);
+    if (type === "thinking") {
+      const text = stringValue(block.thinking) ?? stringValue(block.text);
+      if (!text) {
+        continue;
+      }
+      events.push({
+        id: `${baseId}-thinking-${blockIndex++}`,
+        kind: "reasoning",
+        title: "thinking",
+        text,
+        timestamp,
+        raw: block,
+      });
+      continue;
+    }
+    const name = stringValue(block.name) ?? "toolCall";
+    events.push({
+      id: `${baseId}-tool-${blockIndex++}`,
+      kind: "tool_call",
+      title: `tool call: ${name}`,
+      text: pretty(block.arguments ?? block.input),
+      timestamp,
+      callId: stringValue(block.id),
+      toolName: name,
+      status: "running",
+      raw: block,
     });
   }
+
+  flushMessage();
+  attachMediaImages();
   return events;
 }
 

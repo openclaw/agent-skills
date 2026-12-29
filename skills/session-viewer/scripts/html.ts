@@ -332,13 +332,45 @@ ${viewerStyles}</style>
           const images = [...imageBlocks(m.content), ...mediaImages(m)];
           events.push({ id: String(v.id ?? "e" + record.line), kind: "tool_result", title: "tool result" + (m.toolCallId ? ": " + m.toolCallId : ""), text: textBlocks(m.content) || (images.length ? "" : pretty(m)), images: images.length ? images : undefined, timestamp: v.timestamp, callId: m.toolCallId, toolName: m.toolName, status: m.isError ? "error" : "ok", raw: v });
         } else {
-          const messageContent = Array.isArray(m.content) ? m.content.filter((block) => !(isObject(block) && block.type === "thinking")) : m.content;
-          const images = [...imageBlocks(m.content), ...mediaImages(m)];
-          const text = textBlocks(messageContent);
-          if (text || images.length) events.push({ id: String(v.id ?? "e" + record.line), kind: "message", role: m.role, title: String(m.role ?? "message"), text, images: images.length ? images : undefined, timestamp: v.timestamp, raw: v });
-          for (const block of Array.isArray(m.content) ? m.content : []) {
-            if (isObject(block) && block.type === "thinking" && (block.thinking ?? block.text)) events.push({ id: String(v.id ?? "e" + record.line) + "-thinking-" + events.length, kind: "reasoning", title: "thinking", text: block.thinking ?? block.text, timestamp: v.timestamp, raw: block });
-            if (isObject(block) && block.type === "toolCall") events.push({ id: String(v.id ?? "e" + record.line) + "-tool-" + events.length, kind: "tool_call", title: "tool call: " + (block.name ?? "tool"), text: pretty(block.arguments ?? block.input), timestamp: v.timestamp, callId: block.id, toolName: block.name, status: "running", raw: block });
+          const baseId = String(v.id ?? "e" + record.line);
+          const media = mediaImages(m);
+          const startIndex = events.length;
+          const attachMediaImages = () => {
+            if (!media.length) return;
+            const firstMessage = events.slice(startIndex).find((event) => event.kind === "message");
+            if (firstMessage) {
+              firstMessage.images = [...(firstMessage.images ?? []), ...media];
+              return;
+            }
+            events.splice(startIndex, 0, { id: baseId, kind: "message", role: m.role, title: String(m.role ?? "message"), text: "", images: media, timestamp: v.timestamp, raw: v });
+          };
+          if (!Array.isArray(m.content)) {
+            const images = [...imageBlocks(m.content), ...media];
+            const text = textBlocks(m.content);
+            if (text || images.length) events.push({ id: baseId, kind: "message", role: m.role, title: String(m.role ?? "message"), text, images: images.length ? images : undefined, timestamp: v.timestamp, raw: v });
+          } else {
+            const segment = [];
+            let messageIndex = 0;
+            const flushMessage = () => {
+              if (!segment.length) return;
+              const blocks = segment.splice(0);
+              const images = imageBlocks(blocks);
+              const text = textBlocks(blocks);
+              if (!text && !images.length) return;
+              events.push({ id: messageIndex ? baseId + "-text-" + messageIndex : baseId, kind: "message", role: m.role, title: String(m.role ?? "message"), text, images: images.length ? images : undefined, timestamp: v.timestamp, raw: messageIndex ? blocks : v });
+              messageIndex++;
+            };
+            for (const block of m.content) {
+              if (!isObject(block) || (block.type !== "thinking" && block.type !== "toolCall")) {
+                if (isObject(block) || typeof block === "string") segment.push(block);
+                continue;
+              }
+              flushMessage();
+              if (block.type === "thinking" && (block.thinking ?? block.text)) events.push({ id: baseId + "-thinking-" + events.length, kind: "reasoning", title: "thinking", text: block.thinking ?? block.text, timestamp: v.timestamp, raw: block });
+              if (block.type === "toolCall") events.push({ id: baseId + "-tool-" + events.length, kind: "tool_call", title: "tool call: " + (block.name ?? "tool"), text: pretty(block.arguments ?? block.input), timestamp: v.timestamp, callId: block.id, toolName: block.name, status: "running", raw: block });
+            }
+            flushMessage();
+            attachMediaImages();
           }
         }
         continue;

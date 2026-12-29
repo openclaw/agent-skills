@@ -795,6 +795,40 @@ test("keeps visible Pi/OpenClaw thinking blocks", () => {
   assert.equal(doc.events.find((event) => event.kind === "reasoning")?.text, "visible reasoning");
 });
 
+test("Pi/OpenClaw keeps message-level media on the message that owns it", () => {
+  const rawText = [
+    JSON.stringify({ type: "session", id: "openclaw-session" }),
+    JSON.stringify({
+      type: "message",
+      id: "m1",
+      message: { role: "user", content: [{ type: "text", text: "first" }] },
+    }),
+    JSON.stringify({
+      type: "message",
+      id: "m2",
+      message: {
+        role: "assistant",
+        content: [{ type: "thinking", thinking: "consider" }],
+        MediaPaths: ["/tmp/later.png"],
+        MediaTypes: ["image/png"],
+      },
+    }),
+  ].join("\n");
+  const doc = parse(rawText);
+  assert.deepEqual(doc.events.map((event) => [event.kind, event.text, event.images?.[0]?.src]), [
+    ["message", "first", undefined],
+    ["message", "", "/tmp/later.png"],
+    ["reasoning", "consider", undefined],
+  ]);
+  for (const embedMode of ["normalized", "raw"] as const) {
+    const html = buildSessionViewerHtml(doc, { embedMode, rawText });
+    const rendered = renderViewer(html).get("events")!.innerHTML;
+    const kinds = [...rendered.matchAll(/data-kind="([^"]+)"/gu)]
+      .map((match) => match[1]).filter((kind) => kind !== "work");
+    assert.deepEqual(kinds, doc.events.map((event) => event.kind));
+  }
+});
+
 test("CLI writes a one-file HTML export", async () => {
   const dir = await fs.mkdtemp(path.join(os.tmpdir(), "session-viewer-"));
   const input = path.join(dir, "session.jsonl");
@@ -910,6 +944,44 @@ function renderViewer(html: string) {
   });
   return elements;
 }
+
+test("Pi/OpenClaw keeps text and images with their segments across thinking and tools", () => {
+  const image = (name: string) => ({ type: "image", url: "https://example.test/" + name + ".png" });
+  const rawText = [
+    JSON.stringify({ type: "session", id: "openclaw-session" }),
+    JSON.stringify({
+      type: "message",
+      id: "m1",
+      message: {
+        role: "assistant",
+        content: [
+          { type: "text", text: "before" }, image("first"),
+          { type: "thinking", thinking: "consider" },
+          { type: "toolCall", id: "call", name: "read", arguments: {} },
+          { type: "text", text: "next" }, { type: "text", text: "step" },
+          image("last"),
+        ],
+      },
+    }),
+  ].join("\n");
+  const doc = parse(rawText);
+  assert.equal(doc.format, "pi-openclaw");
+  assert.deepEqual(doc.events.map((event) => [event.kind, event.text, event.images?.[0]?.src]), [
+    ["message", "before", "https://example.test/first.png"],
+    ["reasoning", "consider", undefined],
+    ["tool_call", "{}", undefined],
+    ["message", "next\n\nstep", "https://example.test/last.png"],
+  ]);
+  assert.equal(new Set(doc.events.map((event) => event.id)).size, doc.events.length);
+  assert.deepEqual(doc.events[0].raw, JSON.parse(rawText.split("\n")[1]));
+  for (const embedMode of ["normalized", "raw"] as const) {
+    const html = buildSessionViewerHtml(doc, { embedMode, rawText });
+    const rendered = renderViewer(html).get("events")!.innerHTML;
+    const kinds = [...rendered.matchAll(/data-kind="([^"]+)"/gu)]
+      .map((match) => match[1]).filter((kind) => kind !== "work");
+    assert.deepEqual(kinds, doc.events.map((event) => event.kind));
+  }
+});
 
 test("Claude keeps text and images with their segments across thinking and tools", () => {
   const image = (name: string) => ({ type: "image", url: "https://example.test/" + name + ".png" });
