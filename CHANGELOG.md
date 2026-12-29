@@ -2,8 +2,15 @@
 
 ## Unreleased
 
+## 0.13.0 - 2026-12-29
+
+**Highlights:** Team Handoff now runs without Python. The catalog shows where to find shared and tool-owned skills, and the release guide explains which Python version each documented Autoreview pin requires.
+
 - Tell each Autoreview pass that the helper verifies the Git scope. Document how to read the separate native CLI’s build and scope receipts.
 - Team Handoff now uses Bash and Node.js for previewing, creating, inspecting and archiving shared Gateway sessions. The installed command and existing profiles work without Python. Before upgrading a legacy message-file installation, follow the [Team Handoff prerequisites](skills/team-handoff/SKILL.md#requirements).
+- Use the catalog's [Where skills live](README.md#where-skills-live) section to find shared and tool-owned workflows.
+- Check the Python requirement for your pinned Autoreview source in the [release guide](docs/RELEASING.md#installing-a-pinned-source). The current source requires Python 3.11 or later, and `v0.9.1` supports Python 3.10.
+- Run release tests against the verified source commit. (#480)
 - Give Dependabot a seven-day cooldown for routine Python and Actions updates. Use one Pillow pin for validation and installed-source checks.
 
 ## 0.12.0 - 2026-12-22
