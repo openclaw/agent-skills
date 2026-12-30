@@ -62,13 +62,16 @@ the catalog copy, see the
 
 ### Crabbox
 
-- Install the Crabbox CLI from its own repository and use its generic skill for
-  CLI operations. To select it through the `skills` CLI, run
-  `npx skills add https://github.com/openclaw/crabbox --skill crabbox`.
-  [Crabbox CLI](https://github.com/openclaw/crabbox#install) ·
-  [Crabbox skill installation](https://github.com/openclaw/crabbox/blob/main/docs/integrations/agents.md#install-through-ecosystem-skill-managers).
-- Use the [catalog workflow](skills/crabbox/SKILL.md) when your OpenClaw validation
-  instructions rely on its CI fallback, source-trust rules, or lease procedures.
+- Get the [Crabbox CLI](https://github.com/openclaw/crabbox#install) from its
+  owner repository. For a new skill installation, follow the
+  [fresh install guide](https://crabbox.sh/integrations/agents.html#install-into-an-empty-skills-directory).
+- To switch an existing installation, keep it active while you stage and verify
+  the replacement. Follow the owner's
+  [migration and rollback guide](https://crabbox.sh/integrations/agents.html#migrate-an-existing-crabbox-skill)
+  and confirm your agent discovers exactly one `crabbox` at the intended path.
+- Keep using the [catalog workflow](skills/crabbox/SKILL.md) when your OpenClaw
+  validation instructions rely on its CI fallback, source-trust rules, or lease
+  procedures.
 
 ### OpenClaw maintainer campaigns
 
