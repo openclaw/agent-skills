@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Prepare the legacy locales that Team Handoff tests require during release validation.
+
 ## 0.13.0 - 2026-12-29
 
 **Highlights:** Team Handoff now runs without Python. The catalog shows where to find shared and tool-owned skills, and the release guide explains which Python version each documented Autoreview pin requires.
