@@ -35,32 +35,44 @@ here.
 
 ## Where skills live
 
-Install the shared skills listed above from this catalog. Use the tool's own
-instructions for a standalone build or a maintainer workflow.
+Keep one active installation of each skill name per agent profile. If you use a
+tool's own `autoreview`, `beam`, or `crabbox` skill, install only the other skills
+you want from this catalog. The full-catalog marketplace plugin includes all
+three. Follow the [switching and rollback steps](docs/RELEASING.md#switching-to-a-tool-owned-skill)
+before replacing an existing installation.
 
 ### Auto Review
 
-- Use the shared Python skill for repository reviews.
+- Use the released Python skill for repository reviews and for Gateways that
+  load the skill from a skill library.
   [Shared install](#shared-autoreview) ·
   [Pinned source archives](docs/RELEASING.md#installing-a-pinned-source).
-- For native development, export and verify the skill that matches your Auto Review CLI build.
+- For native development, build Auto Review from its own repository and export
+  and verify its matching skill. If you also use the released Python skill,
+  check that the profile for native development discovers only the native copy.
   [Native setup](https://github.com/openclaw/autoreview#install-the-matching-development-skill).
 - For sandboxed reviews through an OpenClaw Gateway, follow the plugin's setup for
   the Python skill or a native guest build.
   [Gateway setup](https://docs.openclaw.ai/tools/autoreview).
 
-### Beam and Crabbox
+### Beam
 
-- Use this catalog's Beam skill to send a redacted local session to an OpenClaw Gateway.
-  The Beam repository publishes the standalone CLI and its own skill.
-  [Shared Beam sender](skills/beam/README.md) ·
-  [Standalone CLI](https://github.com/openclaw/beam#install) ·
-  [Standalone skill](https://github.com/openclaw/beam/blob/main/integrations/skill/SKILL.md).
-- Use this catalog's Crabbox skill for OpenClaw remote validation workflows.
-  The Crabbox repository publishes the CLI and the generic `crabbox` and `crabbox-quickstart` skills.
-  [Shared Crabbox workflow](skills/crabbox/SKILL.md) ·
+- Install the released Beam CLI from its own repository. Run `beam doctor --json`
+  to see which harnesses it can use, then use its skill for the native CLI workflow.
+  [Beam CLI](https://github.com/openclaw/beam#install) ·
+  [Beam CLI skill](https://github.com/openclaw/beam/blob/main/integrations/skill/SKILL.md).
+- Keep the [catalog sender](skills/beam/README.md) if your OpenClaw Gateway workflow
+  uses the bundled Node.js sender or its existing lifecycle hooks.
+
+### Crabbox
+
+- Install the Crabbox CLI from its own repository and use its generic skill for
+  CLI operations. To select it through the `skills` CLI, run
+  `npx skills add https://github.com/openclaw/crabbox --skill crabbox`.
   [Crabbox CLI](https://github.com/openclaw/crabbox#install) ·
-  [Crabbox skills](https://github.com/openclaw/crabbox/blob/main/docs/integrations/agents.md#install-through-ecosystem-skill-managers).
+  [Crabbox skill installation](https://github.com/openclaw/crabbox/blob/main/docs/integrations/agents.md#install-through-ecosystem-skill-managers).
+- Use the [catalog workflow](skills/crabbox/SKILL.md) when your OpenClaw validation
+  instructions rely on its CI fallback, source-trust rules, or lease procedures.
 
 ### OpenClaw maintainer campaigns
 
@@ -141,9 +153,11 @@ run inside CommonJS projects without installing dependencies.
 
 ### Install the full catalog from a marketplace
 
-From a checkout or an extracted source archive with marketplace files, add the
-repository as a local marketplace and install the OpenClaw Agent Skills plugin.
-Each skill's runtime requirements still apply.
+From a checkout of `main` or an extracted source archive with marketplace files,
+add the repository as a local marketplace and install the OpenClaw Agent Skills
+plugin. The v0.13.0 release archives predate the marketplace. Each skill's
+runtime requirements still apply. If you already use a tool-owned skill with
+the same name, use the selected-skill installer below for the additional skills.
 
 For Codex:
 
@@ -181,7 +195,7 @@ Use `--dry-run` to preview an installation without changing the target.
 Recommended one-liner for repo `AGENTS.md` files:
 
 ```text
-Shared agent workflows: install or symlink https://github.com/openclaw/agent-skills for `autoreview`, `crabbox`, and other common skills. Autoreview uses one shared installation; repository entrypoints refer to it.
+Shared agent workflows: see https://github.com/openclaw/agent-skills#where-skills-live to choose a skill source. For Python Auto Review, repository entrypoints use one shared installation.
 ```
 
 ## Shared Autoreview
