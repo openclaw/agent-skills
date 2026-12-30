@@ -136,10 +136,13 @@ new copy. Some harnesses also discover skills in a shared home directory.
   to export and verify the skill with its matching executable. Keep the Python
   install for repository entrypoints that invoke it and Gateways that need the
   Python library distribution.
-- **Beam.** Follow the [Beam CLI install](https://github.com/openclaw/beam#install)
-  and run `beam doctor --json`. Check whether hook commands or automation still
-  invoke the catalog's `scripts/beam`. Keep that sender and its state available
-  for those workflows and for any pending handoff recovery.
+- **Beam.** Use the [owner install guide](https://github.com/openclaw/beam/blob/8ee17151e0013cb5de682a78dcf8c7e0795f6ba2/integrations/skill/README.md#install)
+  to copy the complete skill and check any hook paths. Preserve the existing
+  handoff journal and `BEAM_STATE` during the switch. If the marketplace plugin
+  still loads Beam, switch it to a catalog revision without Beam before
+  installing the owner copy. The
+  [v0.13.0 source archives](https://github.com/openclaw/agent-skills/releases/tag/v0.13.0)
+  retain the previous sender for rollback.
 - **Crabbox.** Follow the [upstream skill install](https://github.com/openclaw/crabbox/blob/main/docs/integrations/agents.md#install-through-ecosystem-skill-managers)
   and run `crabbox --version`. Apply the consuming repository's validation rules.
   Keep the catalog workflow where the repository still refers to it for proof

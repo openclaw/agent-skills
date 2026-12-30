@@ -1,5 +1,0 @@
-interface:
-  display_name: "Beam"
-  short_description: "Share a redacted session with OpenClaw."
-  icon_small: "./assets/icon.png"
-  icon_large: "./assets/icon.png"

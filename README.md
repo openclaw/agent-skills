@@ -15,8 +15,6 @@ repo. See [VISION.md](VISION.md) for catalog boundaries and admission principles
 - `autoreview`: structured closeout/code-review workflow plus helper script.
 - `behavior-validator`: source-blind validation of user-visible behavior against
   a contract.
-- [`beam`](skills/beam/README.md): self-contained, authenticated, redacted
-  publication of local coding sessions to a read-only OpenClaw catalog.
 - `crabbox`: Crabbox/Testbox remote validation workflow for broad or CI-parity
   proof.
 - `handoff`: path-free prompt handoff workflow for delegating a task to another
@@ -36,9 +34,9 @@ here.
 ## Where skills live
 
 Keep one active installation of each skill name per agent profile. If you use a
-tool's own `autoreview`, `beam`, or `crabbox` skill, install only the other skills
-you want from this catalog. The full-catalog marketplace plugin includes all
-three. Follow the [switching and rollback steps](docs/RELEASING.md#switching-to-a-tool-owned-skill)
+tool's own `autoreview` or `crabbox` skill, install only the other skills
+you want from this catalog. The full-catalog marketplace plugin includes both.
+Follow the [switching and rollback steps](docs/RELEASING.md#switching-to-a-tool-owned-skill)
 before replacing an existing installation.
 
 ### Auto Review
@@ -57,12 +55,10 @@ before replacing an existing installation.
 
 ### Beam
 
-- Install the released Beam CLI from its own repository. Run `beam doctor --json`
-  to see which harnesses it can use, then use its skill for the native CLI workflow.
-  [Beam CLI](https://github.com/openclaw/beam#install) ·
-  [Beam CLI skill](https://github.com/openclaw/beam/blob/main/integrations/skill/SKILL.md).
-- Keep the [catalog sender](skills/beam/README.md) if your OpenClaw Gateway workflow
-  uses the bundled Node.js sender or its existing lifecycle hooks.
+Install the [Beam skill from its owner repository](https://github.com/openclaw/beam/blob/8ee17151e0013cb5de682a78dcf8c7e0795f6ba2/integrations/skill/README.md#install).
+It includes the OpenClaw Gateway sender and hook templates. If you already use
+the catalog copy, see the
+[switching and rollback steps](docs/RELEASING.md#switching-to-a-tool-owned-skill).
 
 ### Crabbox
 
