@@ -38,11 +38,15 @@ move a tag or overwrite an existing version.
 Update `.release-version`, `plugin.json`, and `.claude-plugin/plugin.json` with
 the changelog version in each release preparation PR.
 
-Source archives include the repository marketplace manifests and OpenClaw icon.
-Use the [marketplace install steps](../README.md#install-the-full-catalog-from-a-marketplace)
-to test an extracted archive. For a public directory review, package the target
-manifest, skills, referenced assets, and license in a separate ZIP that meets
-that directory's submission requirements.
+The v0.13.0 release archives predate the repository marketplace manifests and
+OpenClaw icons. A source archive includes those files when the frozen release
+commit contains them. Use the
+[marketplace install steps](../README.md#install-the-full-catalog-from-a-marketplace)
+to test a checkout of `main` or an archive with marketplace files. For a public
+directory review, package the target manifest, skills, referenced assets, and
+license separately. The [OpenAI directory ZIP](https://developers.openai.com/plugins/deploy/submission-errors#zip-structure-and-limit-errors)
+accepts regular files and directories. Include the regular per-skill icon files
+referenced by metadata and omit their source symlink aliases.
 
 The release tests use the official Node.js Linux x64 archive. When changing
 the Node.js version in validation, update `node_version` and `node_sha256` in
@@ -120,6 +124,31 @@ Each skill is replaced separately. If a replacement fails and the installer cann
 
 Rollback uses the same explicit command with the previous source directory and
 the desired `--mode`. Do not restore vendored helper copies into downstream repos.
+
+## Switching to a tool-owned skill
+
+Find the current install source and the directory where your agent discovers the
+skill. Keep its verified source revision and any user configuration you will need
+for rollback. Check the replacement first in a profile that discovers only the
+new copy. Some harnesses also discover skills in a shared home directory.
+
+- **Auto Review.** Follow the [native setup](https://github.com/openclaw/autoreview#install-the-matching-development-skill)
+  to export and verify the skill with its matching executable. Keep the Python
+  install for repository entrypoints that invoke it and Gateways that need the
+  Python library distribution.
+- **Beam.** Follow the [Beam CLI install](https://github.com/openclaw/beam#install)
+  and run `beam doctor --json`. Check whether hook commands or automation still
+  invoke the catalog's `scripts/beam`. Keep that sender and its state available
+  for those workflows and for any pending handoff recovery.
+- **Crabbox.** Follow the [upstream skill install](https://github.com/openclaw/crabbox/blob/main/docs/integrations/agents.md#install-through-ecosystem-skill-managers)
+  and run `crabbox --version`. Apply the consuming repository's validation rules.
+  Keep the catalog workflow where the repository still refers to it for proof
+  routing or source-trust requirements.
+
+Once the replacement covers your workflow, disable or uninstall the prior entry
+through the manager that installed it. For a manual install, move the copy or
+remove only the skill symlink, then confirm the active profile finds the intended
+skill. To roll back, reverse the switch and restore the previous pinned source.
 
 ## Qualification boundaries
 
