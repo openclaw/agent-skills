@@ -47,4 +47,11 @@ jobs:
         tar -xJf "$RUNNER_TEMP/node.tar.xz" -C "$RUNNER_TEMP/release-node" --strip-components=1
         export PATH="$RUNNER_TEMP/release-node/bin:$RUNNER_TEMP/release-venv/bin:$PATH"
         npm ci --ignore-scripts
+        for name in en_US.ISO-8859-1 zh_TW.BIG5 zh_HK.BIG5-HKSCS zh_CN.GB18030 \
+          ko_KR.EUC-KR ja_JP.EUC-JP zh_CN.GBK zh_CN.GB2312 th_TH.TIS-620 \
+          en_US.CP1252 hy_AM.ARMSCII-8; do
+          charmap=${name#*.}
+          sudo -n localedef -i "${name%.*}" -f "$charmap" "$name"
+          test "$(LC_ALL="$name" locale charmap)" = "$charmap"
+        done
         python scripts/check-skills
