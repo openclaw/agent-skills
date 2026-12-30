@@ -1,0 +1,5 @@
+interface:
+  display_name: "Crabbox"
+  short_description: "Run isolated remote validation with Crabbox."
+  icon_small: "./assets/icon.png"
+  icon_large: "./assets/icon.png"

@@ -1,0 +1,5 @@
+interface:
+  display_name: "README Standard"
+  short_description: "Write and validate OpenClaw project READMEs."
+  icon_small: "./assets/icon.png"
+  icon_large: "./assets/icon.png"

@@ -1,0 +1,5 @@
+interface:
+  display_name: "Agent Transcript"
+  short_description: "Redact and share agent transcripts for GitHub."
+  icon_small: "./assets/icon.png"
+  icon_large: "./assets/icon.png"

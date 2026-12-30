@@ -5,6 +5,8 @@ import struct
 import unittest
 from pathlib import Path
 
+import yaml
+
 
 ROOT = Path(__file__).resolve().parent.parent
 NAME = "openclaw-agent-skills"
@@ -52,6 +54,24 @@ class MarketplaceTest(unittest.TestCase):
         self.assertEqual(width, height)
         self.assertTrue(48 <= width <= 4096)
         self.assertLessEqual(len(image), 5 * 1024 * 1024)
+        self.assertEqual(image[25], 2)
+
+    def test_skills_package_the_shared_icon_and_local_source_link(self) -> None:
+        expected = (ROOT / ICON).read_bytes()
+        for skill in (ROOT / "skills").glob("*/SKILL.md"):
+            with self.subTest(skill=skill.parent.name):
+                metadata = yaml.safe_load((skill.parent / "agents/openai.yaml").read_text(encoding="utf-8"))
+                self.assertEqual(metadata["interface"]["icon_small"], "./assets/icon.png")
+                self.assertEqual(metadata["interface"]["icon_large"], "./assets/icon.png")
+                portable = skill.parent / "assets/icon.png"
+                self.assertTrue(portable.is_file() and not portable.is_symlink())
+                self.assertEqual(portable.read_bytes(), expected)
+                link = portable.with_name("openclaw.png")
+                if link.is_symlink():
+                    self.assertEqual(link.readlink(), Path("icon.png"))
+                    self.assertEqual(link.read_bytes(), expected)
+                else:
+                    self.assertEqual(link.read_bytes(), b"icon.png")
 
     def test_skills_sh_groups_list_the_exact_public_skill_set(self) -> None:
         expected = [skill.parent.name for skill in (ROOT / "skills").glob("*/SKILL.md")]

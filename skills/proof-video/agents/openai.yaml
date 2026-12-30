@@ -1,0 +1,5 @@
+interface:
+  display_name: "Proof Video"
+  short_description: "Annotate screenshots and render proof videos."
+  icon_small: "./assets/icon.png"
+  icon_large: "./assets/icon.png"

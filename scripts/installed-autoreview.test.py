@@ -9,6 +9,7 @@ import json
 import os
 import platform
 import shutil
+import stat
 import subprocess
 import sys
 import tarfile
@@ -213,8 +214,8 @@ class InstalledAutoreviewTests(unittest.TestCase):
                 metadata, path = entry.split(b"\t", 1)
                 mode, kind, oid = metadata.split()
                 self.assertEqual(kind, b"blob")
-                self.assertIn(mode, (b"100644", b"100755"))
-                expected[path.decode()] = oid.decode()
+                self.assertIn(mode, (b"100644", b"100755", b"120000"))
+                expected[path.decode()] = (mode == b"120000", oid.decode())
 
         for filename in ("source.tar.gz", "source.zip"):
             with (self.subTest(archive=filename), tempfile.TemporaryDirectory() as tmp,
@@ -225,16 +226,24 @@ class InstalledAutoreviewTests(unittest.TestCase):
                 archive_bytes = archive_path.read_bytes()
                 if filename.endswith(".zip"):
                     with zipfile.ZipFile(io.BytesIO(archive_bytes)) as archive:
-                        members = [(m.filename, archive.read(m)) for m in archive.infolist()
+                        members = [(m.filename, stat.S_ISLNK(m.external_attr >> 16), archive.read(m))
+                                   for m in archive.infolist()
                                    if not m.is_dir()]
                 else:
                     with tarfile.open(fileobj=io.BytesIO(archive_bytes)) as archive:
-                        self.assertTrue(all(m.isdir() or m.isfile() for m in archive))
-                        members = [(m.name, archive.extractfile(m).read())
-                                   for m in archive if m.isfile()]
+                        members = []
+                        for member in archive:
+                            if member.isdir():
+                                continue
+                            if member.issym():
+                                members.append((member.name, True, member.linkname.encode("utf-8")))
+                            else:
+                                self.assertTrue(member.isfile(), member.name)
+                                members.append((member.name, False, archive.extractfile(member).read()))
                 content = {}
+                links = set()
                 prefixes = set()
-                for name, data in members:
+                for name, linked, data in members:
                     path = PurePosixPath(name)
                     self.assertFalse(path.is_absolute())
                     self.assertNotIn("..", path.parts)
@@ -244,8 +253,13 @@ class InstalledAutoreviewTests(unittest.TestCase):
                     self.assertNotIn(relative, content)
                     self.assertNotIn("\\", relative)
                     content[relative] = data
+                    if linked:
+                        links.add(relative)
                 self.assertEqual(len(prefixes), 1)
                 self.assertEqual(set(content), set(expected))
+                skill_dirs = {path.parent for name in content if (path := PurePosixPath(name)).name == "SKILL.md"
+                              and len(path.parts) == 3 and path.parts[0] == "skills"}
+                self.assertEqual(links, {str(skill / "assets/openclaw.png") for skill in skill_dirs})
                 required_marketplace_files = {
                     ".agents/plugins/marketplace.json",
                     ".claude-plugin/marketplace.json",
@@ -254,8 +268,12 @@ class InstalledAutoreviewTests(unittest.TestCase):
                     "plugin.json",
                 }
                 self.assertFalse(required_marketplace_files - content.keys())
+                for skill in skill_dirs:
+                    self.assertEqual(content[str(skill / "assets/openclaw.png")], b"icon.png")
+                    self.assertEqual(content[str(skill / "assets/icon.png")], content["assets/openclaw.png"])
                 for name, data in content.items():
-                    self.assertEqual(hashlib.sha1(b"blob " + str(len(data)).encode() + b"\0" + data).hexdigest(), expected[name], name)
+                    oid = hashlib.sha1(b"blob " + str(len(data)).encode() + b"\0" + data).hexdigest()
+                    self.assertEqual((name in links, oid), expected[name], name)
                     destination = source / name
                     destination.parent.mkdir(parents=True, exist_ok=True)
                     destination.write_bytes(data)
