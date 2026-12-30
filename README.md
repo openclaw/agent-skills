@@ -137,7 +137,29 @@ immediately visible. Copies are better for portable or locked-down setups.
 Node-based skills declare their module format locally, so copied helpers also
 run inside CommonJS projects without installing dependencies.
 
-## Codex And Claude
+## Codex and Claude
+
+### Install the full catalog from a marketplace
+
+From a checkout or an extracted source archive with marketplace files, add the
+repository as a local marketplace and install the OpenClaw Agent Skills plugin.
+Each skill's runtime requirements still apply.
+
+For Codex:
+
+```sh
+codex plugin marketplace add ./
+codex plugin add openclaw-agent-skills@openclaw-agent-skills
+```
+
+For Claude Code:
+
+```sh
+claude plugin marketplace add ./
+claude plugin install openclaw-agent-skills@openclaw-agent-skills
+```
+
+### Install selected skills
 
 From this checkout, install selected skills into the target directory:
 

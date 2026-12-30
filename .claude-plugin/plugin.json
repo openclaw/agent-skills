@@ -1,0 +1,13 @@
+{
+  "name": "openclaw-agent-skills",
+  "version": "0.13.0",
+  "displayName": "OpenClaw Agent Skills",
+  "description": "Shared skills for OpenClaw development, code review, and agent handoff.",
+  "author": {
+    "name": "OpenClaw"
+  },
+  "homepage": "https://github.com/openclaw/agent-skills",
+  "repository": "https://github.com/openclaw/agent-skills",
+  "license": "MIT",
+  "icon": "./assets/openclaw.png"
+}

@@ -1,4 +1,6 @@
 interface:
   display_name: "Session Viewer"
   short_description: "Render session JSONL as searchable HTML"
+  icon_small: "./assets/icon.png"
+  icon_large: "./assets/icon.png"
   default_prompt: "Use $session-viewer to render this agent session as searchable, shareable HTML."

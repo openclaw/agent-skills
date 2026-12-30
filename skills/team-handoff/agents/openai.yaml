@@ -1,0 +1,5 @@
+interface:
+  display_name: "Team Handoff"
+  short_description: "Continue a task on a shared OpenClaw Gateway."
+  icon_small: "./assets/icon.png"
+  icon_large: "./assets/icon.png"

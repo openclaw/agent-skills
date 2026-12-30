@@ -1,0 +1,5 @@
+interface:
+  display_name: "Auto Review"
+  short_description: "Run a structured code review on request."
+  icon_small: "./assets/icon.png"
+  icon_large: "./assets/icon.png"

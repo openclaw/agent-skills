@@ -1,0 +1,5 @@
+interface:
+  display_name: "Handoff"
+  short_description: "Draft a handoff prompt for another agent."
+  icon_small: "./assets/icon.png"
+  icon_large: "./assets/icon.png"
