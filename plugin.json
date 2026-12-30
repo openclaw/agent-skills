@@ -1,0 +1,26 @@
+{
+  "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
+  "name": "openclaw-agent-skills",
+  "version": "0.13.0",
+  "description": "Shared skills for OpenClaw development, code review, and agent handoff.",
+  "author": {
+    "name": "OpenClaw"
+  },
+  "homepage": "https://github.com/openclaw/agent-skills",
+  "repository": "https://github.com/openclaw/agent-skills",
+  "license": "MIT",
+  "extensions": {
+    "com.openai": {
+      "interface": {
+        "displayName": "OpenClaw Agent Skills",
+        "developerName": "OpenClaw",
+        "shortDescription": "Review and hand off work",
+        "longDescription": "Review code, validate behavior, inspect sessions, and hand off changes with the shared skills used across OpenClaw projects.",
+        "category": "Developer Tools",
+        "brandColor": "#D84A31",
+        "composerIcon": "./assets/openclaw.png",
+        "logo": "./assets/openclaw.png"
+      }
+    }
+  }
+}

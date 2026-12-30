@@ -246,6 +246,14 @@ class InstalledAutoreviewTests(unittest.TestCase):
                     content[relative] = data
                 self.assertEqual(len(prefixes), 1)
                 self.assertEqual(set(content), set(expected))
+                required_marketplace_files = {
+                    ".agents/plugins/marketplace.json",
+                    ".claude-plugin/marketplace.json",
+                    ".claude-plugin/plugin.json",
+                    "assets/openclaw.png",
+                    "plugin.json",
+                }
+                self.assertFalse(required_marketplace_files - content.keys())
                 for name, data in content.items():
                     self.assertEqual(hashlib.sha1(b"blob " + str(len(data)).encode() + b"\0" + data).hexdigest(), expected[name], name)
                     destination = source / name

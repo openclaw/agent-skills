@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Install the full catalog through repository marketplaces for Codex or Claude Code.
 - Prepare the legacy locales that Team Handoff tests require during release validation.
 
 ## 0.13.0 - 2026-12-29

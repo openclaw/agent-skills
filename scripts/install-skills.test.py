@@ -298,6 +298,21 @@ class InstallSkillsTest(unittest.TestCase):
             self.assertEqual(result.returncode, 0, result.stderr)
             self.assertEqual(result.stdout, "alpha\nzeta\n")
 
+    def test_copy_installs_exact_selected_catalog_files(self) -> None:
+        repo = SCRIPT.parents[1]
+        selected = ("autoreview", "crabbox")
+        with tempfile.TemporaryDirectory() as tmp:
+            for names in ((), selected):
+                expected = names or tuple(skill.parent.name for skill in (repo / "skills").glob("*/SKILL.md"))
+                self.assertTrue(expected)
+                with self.subTest(selected=names):
+                    target = Path(tmp) / ("selected skills" if names else "all skills")
+                    result = self.run_installer(repo, "--target", str(target), "--mode", "copy", *names)
+                    self.assertEqual(result.returncode, 0, result.stderr)
+                    self.assertCountEqual([entry.name for entry in target.iterdir()], expected)
+                    for name in expected:
+                        self.assertEqual(self.file_bytes(target / name), self.file_bytes(repo / "skills" / name), name)
+
     def test_dry_run_does_not_create_target(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)

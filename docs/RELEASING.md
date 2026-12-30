@@ -35,7 +35,14 @@ an older tag. It creates no tag, release, or registry publication. Inspect every
 job and the retained verification artifacts before release. Real releases never
 move a tag or overwrite an existing version.
 
-Update `.release-version` with the changelog version in each release preparation PR.
+Update `.release-version`, `plugin.json`, and `.claude-plugin/plugin.json` with
+the changelog version in each release preparation PR.
+
+Source archives include the repository marketplace manifests and OpenClaw icon.
+Use the [marketplace install steps](../README.md#install-the-full-catalog-from-a-marketplace)
+to test an extracted archive. For a public directory review, package the target
+manifest, skills, referenced assets, and license in a separate ZIP that meets
+that directory's submission requirements.
 
 The release tests use the official Node.js Linux x64 archive. When changing
 the Node.js version in validation, update `node_version` and `node_sha256` in

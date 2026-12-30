@@ -59,20 +59,20 @@ class CheckSkillsTest(unittest.TestCase):
     def test_default_preserves_full_command_order(self) -> None:
         commands = self.commands([])
         self.assertEqual(commands, self.commands(["--group", "all"]))
-        self.assertEqual([command[1] for command in commands[:6]], [
+        self.assertEqual([command[1] for command in commands[:7]], [
             "scripts/validate-skills", "-n", "-X", "scripts/install-skills.test.py",
-            "scripts/validate-skills.test.py", "scripts/check-skills.test.py",
+            "scripts/marketplace.test.py", "scripts/validate-skills.test.py", "scripts/check-skills.test.py",
         ])
         self.assertEqual(commands[2][1:5], ["-X", "pycache_prefix=<temporary>", "-m", "py_compile"])
-        self.assertEqual(commands[6][1], "scripts/windows-test-process.test.py")
-        self.assertIn("scripts/check-skills", commands[7])
-        self.assertEqual(commands[7][-3:], ["--group", "all", "--tests-only"])
-        self.assertEqual([command[1] for command in commands[8:]], [
+        self.assertEqual(commands[7][1], "scripts/windows-test-process.test.py")
+        self.assertIn("scripts/check-skills", commands[8])
+        self.assertEqual(commands[8][-3:], ["--group", "all", "--tests-only"])
+        self.assertEqual([command[1] for command in commands[9:]], [
             "--check", "--check", "--check", "--check", "run", "--test",
         ])
 
     def test_only_core_runs_other_checks(self) -> None:
-        full = self.commands([])
+        full = [command for command in self.commands([]) if "--tests-only" not in command]
         for group in (*HELPER["TEST_MODULES"], *HELPER["HARDENING_SHARDS"]):
             with self.subTest(group=group):
                 commands = self.commands(["--group", group])
@@ -80,7 +80,7 @@ class CheckSkillsTest(unittest.TestCase):
                 self.assertEqual(len(suites), 1)
                 self.assertEqual(suites[0][-3:], ["--group", group, "--tests-only"])
                 other = [command for command in commands if command not in suites]
-                self.assertEqual(other, full[:7] + full[8:] if group == "core" else [])
+                self.assertEqual(other, full if group == "core" else [])
 
     def test_first_failure_stops_and_preserves_exit_status(self) -> None:
         for group in ("all", *HELPER["TEST_MODULES"], *HELPER["HARDENING_SHARDS"]):
@@ -104,6 +104,7 @@ class CheckSkillsTest(unittest.TestCase):
         source_root = SCRIPT.resolve().parent.parent
         sources = (
             "scripts/install-skills", "scripts/install-skills.test.py",
+            "scripts/marketplace.test.py",
             "scripts/validate-skills", "scripts/validate-skills.test.py",
             "scripts/check-skills", "scripts/check-skills.test.py",
             "skills/autoreview/scripts/autoreview",
@@ -155,7 +156,7 @@ class CheckSkillsTest(unittest.TestCase):
                     self.assertEqual(len(executed), 3)
                 else:
                     self.assertEqual(status, 0, compiled[0].stderr)
-                    self.assertEqual(len(executed), 14)
+                    self.assertEqual(len(executed), 15)
                 self.assertFalse(any(cache.exists() for cache in caches))
                 self.assertFalse(list(root.rglob("__pycache__")))
                 self.assertEqual(before, {source: (root / source).read_bytes() for source in sources})

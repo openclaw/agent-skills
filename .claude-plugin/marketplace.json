@@ -1,0 +1,16 @@
+{
+  "name": "openclaw-agent-skills",
+  "owner": {
+    "name": "OpenClaw"
+  },
+  "metadata": {
+    "description": "Shared skills for OpenClaw development, code review, and agent handoff."
+  },
+  "plugins": [
+    {
+      "name": "openclaw-agent-skills",
+      "source": ".",
+      "category": "Developer Tools"
+    }
+  ]
+}
