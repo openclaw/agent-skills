@@ -79,6 +79,12 @@ class MarketplaceTest(unittest.TestCase):
         groups = read_json("skills.sh.json")["groupings"]
         self.assertCountEqual([name for group in groups for name in group["skills"]], expected)
 
+    def test_tool_owned_skill_paths_hold_only_their_redirects(self) -> None:
+        for name in ("beam", "crabbox"):
+            with self.subTest(skill=name):
+                redirect = ROOT / "skills" / name
+                self.assertEqual({path.name for path in redirect.iterdir()}, {"README.md"})
+
 
 if __name__ == "__main__":
     unittest.main()

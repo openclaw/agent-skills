@@ -28,5 +28,5 @@ runtime strings, docstrings and fixtures intact. The catalog validator reads
 ## Layout
 
 - `skills/autoreview`: shared closeout/code-review helper.
-- `skills/crabbox`: shared Crabbox/Testbox remote validation workflow.
+- `skills/crabbox/README.md`: Crabbox owner installation and rollback links.
 - `skills/team-handoff`: one-request worktree session handoff to a shared Gateway.
