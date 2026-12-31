@@ -1,7 +1,7 @@
 {
   "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
   "name": "openclaw-agent-skills",
-  "version": "0.13.0",
+  "version": "0.14.0",
   "description": "Shared skills for OpenClaw development, code review, and agent handoff.",
   "author": {
     "name": "OpenClaw"

@@ -15,8 +15,6 @@ repo. See [VISION.md](VISION.md) for catalog boundaries and admission principles
 - `autoreview`: structured closeout/code-review workflow plus helper script.
 - `behavior-validator`: source-blind validation of user-visible behavior against
   a contract.
-- `crabbox`: Crabbox/Testbox remote validation workflow for broad or CI-parity
-  proof.
 - `handoff`: path-free prompt handoff workflow for delegating a task to another
   agent.
 - [`proof-video`](skills/proof-video/SKILL.md): measured screenshot annotations and
@@ -33,9 +31,9 @@ here.
 
 ## Where skills live
 
-Keep one active installation of each skill name per agent profile. If you use a
-tool's own `autoreview` or `crabbox` skill, install only the other skills
-you want from this catalog. The full-catalog marketplace plugin includes both.
+Keep one active installation of each skill name per agent profile. If you use
+the native `autoreview` skill, use the selected-skill installer for the other
+skills you want from this catalog. The marketplace plugin includes Python Auto Review.
 Follow the [switching and rollback steps](docs/RELEASING.md#switching-to-a-tool-owned-skill)
 before replacing an existing installation.
 
@@ -69,9 +67,10 @@ the catalog copy, see the
   the replacement. Follow the owner's
   [migration and rollback guide](https://crabbox.sh/integrations/agents.html#migrate-an-existing-crabbox-skill)
   and confirm your agent discovers exactly one `crabbox` at the intended path.
-- Keep using the [catalog workflow](skills/crabbox/SKILL.md) when your OpenClaw
-  validation instructions rely on its CI fallback, source-trust rules, or lease
-  procedures.
+- If your marketplace plugin still loads the catalog copy, update it to
+  v0.14.0 or later before activating the owner skill. Keep the
+  [v0.13.0 source archives](https://github.com/openclaw/agent-skills/releases/tag/v0.13.0)
+  for rollback or for workflows pinned to that release.
 
 ### OpenClaw maintainer campaigns
 
@@ -118,7 +117,7 @@ node scripts/install-skills.cjs
 Install only selected skills:
 
 ```sh
-node scripts/install-skills.cjs autoreview crabbox
+node scripts/install-skills.cjs autoreview team-handoff
 ```
 
 Install somewhere else:
@@ -152,11 +151,11 @@ run inside CommonJS projects without installing dependencies.
 
 ### Install the full catalog from a marketplace
 
-From a checkout of `main` or an extracted source archive with marketplace files,
+From a checkout of `main` or an extracted source archive from v0.14.0 or later,
 add the repository as a local marketplace and install the OpenClaw Agent Skills
-plugin. The v0.13.0 release archives predate the marketplace. Each skill's
-runtime requirements still apply. If you already use a tool-owned skill with
-the same name, use the selected-skill installer below for the additional skills.
+plugin. Each skill's runtime requirements still apply. If you already use a
+tool-owned skill with the same name, use the selected-skill installer below for
+the additional skills.
 
 For Codex:
 
@@ -177,13 +176,13 @@ claude plugin install openclaw-agent-skills@openclaw-agent-skills
 From this checkout, install selected skills into the target directory:
 
 ```sh
-node scripts/install-skills.cjs --target ~/.codex/skills autoreview crabbox
+node scripts/install-skills.cjs --target ~/.codex/skills autoreview team-handoff
 ```
 
 For Claude Code:
 
 ```sh
-node scripts/install-skills.cjs --target ~/.claude/skills autoreview crabbox
+node scripts/install-skills.cjs --target ~/.claude/skills autoreview team-handoff
 ```
 
 The installer adds one link per selected skill. It preserves an existing target

@@ -5,7 +5,7 @@
     {
       "title": "Review",
       "description": "Skills for code review closeout and remote validation.",
-      "skills": ["autoreview", "behavior-validator", "crabbox", "proof-video"]
+      "skills": ["autoreview", "behavior-validator", "proof-video"]
     },
     {
       "title": "Handoff",

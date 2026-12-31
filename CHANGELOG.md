@@ -2,10 +2,13 @@
 
 ## Unreleased
 
+## 0.14.0 - 2026-12-31
+
 - Install the full catalog through repository marketplaces for Codex or Claude Code.
 - Package the OpenClaw icon with every skill.
 - Explain which Auto Review, Beam, and Crabbox installs to use and how to switch sources without conflicting skill names.
 - Install Beam from its own repository. The v0.13.0 source archives retain the previous catalog sender.
+- Install Crabbox from its own repository. The v0.13.0 source archives retain the previous catalog copy.
 - Prepare the legacy locales that Team Handoff tests require during release validation.
 
 ## 0.13.0 - 2026-12-29

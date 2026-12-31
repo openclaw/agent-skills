@@ -38,9 +38,8 @@ move a tag or overwrite an existing version.
 Update `.release-version`, `plugin.json`, and `.claude-plugin/plugin.json` with
 the changelog version in each release preparation PR.
 
-The v0.13.0 release archives predate the repository marketplace manifests and
-OpenClaw icons. A source archive includes those files when the frozen release
-commit contains them. Use the
+Release archives from v0.14.0 include the repository marketplace manifests and
+OpenClaw icons. Use the
 [marketplace install steps](../README.md#install-the-full-catalog-from-a-marketplace)
 to test a checkout of `main` or an archive with marketplace files. For a public
 directory review, package the target manifest, skills, referenced assets, and
@@ -143,10 +142,12 @@ new copy. Some harnesses also discover skills in a shared home directory.
   installing the owner copy. The
   [v0.13.0 source archives](https://github.com/openclaw/agent-skills/releases/tag/v0.13.0)
   retain the previous sender for rollback.
-- **Crabbox.** Follow the [upstream skill install](https://github.com/openclaw/crabbox/blob/main/docs/integrations/agents.md#install-through-ecosystem-skill-managers)
+- **Crabbox.** Follow the [owner's migration and rollback guide](https://crabbox.sh/integrations/agents.html#migrate-an-existing-crabbox-skill)
   and run `crabbox --version`. Apply the consuming repository's validation rules.
-  Keep the catalog workflow where the repository still refers to it for proof
-  routing or source-trust requirements.
+  If the marketplace plugin still loads Crabbox, update it to v0.14.0 or later
+  before activating the owner copy. The
+  [v0.13.0 source archives](https://github.com/openclaw/agent-skills/releases/tag/v0.13.0)
+  retain the previous catalog copy for rollback.
 
 Once the replacement covers your workflow, disable or uninstall the prior entry
 through the manager that installed it. For a manual install, move the copy or

@@ -300,7 +300,7 @@ class InstallSkillsTest(unittest.TestCase):
 
     def test_copy_installs_exact_selected_catalog_files(self) -> None:
         repo = SCRIPT.parents[1]
-        selected = ("autoreview", "crabbox")
+        selected = ("autoreview", "team-handoff")
         with tempfile.TemporaryDirectory() as tmp:
             for names in ((), selected):
                 expected = names or tuple(skill.parent.name for skill in (repo / "skills").glob("*/SKILL.md"))
