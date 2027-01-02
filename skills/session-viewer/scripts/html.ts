@@ -453,15 +453,15 @@ ${viewerStyles}</style>
     flush();
     return state.query ? items.filter(itemMatches) : items;
   };
-  const highlight = (text) => {
-    const escaped = escapeHtml(shortenHomePaths(text));
-    if (!state.query || state.query.length < 3) return escaped;
+  const markQuery = (text) => {
+    if (!state.query || state.query.length < 3) return escapeHtml(text);
     const q = state.query
       .replace(/[.*+?^$()|[\\]\\\\]/g, "\\\\$&")
       .replaceAll("{", "\\\\{")
       .replaceAll("}", "\\\\}");
-    return escaped.replace(new RegExp(q, "gi"), (m) => "<mark>" + m + "</mark>");
+    return String(text).split(new RegExp("(" + q + ")", "gi")).map((part, index) => index % 2 ? "<mark>" + escapeHtml(part) + "</mark>" : escapeHtml(part)).join("");
   };
+  const highlight = (text) => markQuery(shortenHomePaths(text));
   const inlineMarkdown = (text) => {
     const tick = String.fromCharCode(96);
     const placeholders = [];
@@ -482,13 +482,9 @@ ${viewerStyles}</style>
     html = html.replace(/(^|\\s)_([^_\\n]+)_(?=\\s|$)/gu, "$1<em>$2</em>");
     html = html.replace(/\\u0000(\\d+)\\u0000/gu, (_, index) => placeholders[Number(index)] ?? "");
     if (state.query && state.query.length >= 3) {
-      const q = state.query
-        .replace(/[.*+?^$()|[\\]\\\\]/g, "\\\\$&")
-        .replaceAll("{", "\\\\{")
-        .replaceAll("}", "\\\\}");
       html = html.replace(/(<[^>]+>|[^<]+)/gu, (segment) => {
         if (segment.startsWith("<")) return segment;
-        return segment.replace(new RegExp(q, "gi"), (m) => "<mark>" + m + "</mark>");
+        return markQuery(segment.replace(/&(amp|lt|gt|quot);/gu, (_, name) => ({ amp: "&", lt: "<", gt: ">", quot: '"' })[name]));
       });
     }
     return html;

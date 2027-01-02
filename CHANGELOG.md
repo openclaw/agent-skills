@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Highlight session viewer search matches that contain quotes, angle brackets or ampersands, and keep searches such as `amp` from showing raw HTML entities.
+
 ## 0.14.0 - 2026-12-31
 
 - Install the full catalog through repository marketplaces for Codex or Claude Code.
