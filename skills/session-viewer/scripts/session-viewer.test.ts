@@ -888,11 +888,14 @@ function renderViewer(html: string) {
     innerHTML: string;
     hidden: boolean;
     value: string;
-    addEventListener: () => void;
+    listeners: Record<string, (event: unknown) => void>;
+    addEventListener: (type: string, listener: (event: unknown) => void) => void;
   }>();
   for (const match of html.matchAll(/\bid="([^"]+)"/gu)) {
+    const listeners: Record<string, (event: unknown) => void> = {};
     elements.set(match[1], {
-      textContent: "", innerHTML: "", hidden: true, value: "", addEventListener() {},
+      textContent: "", innerHTML: "", hidden: true, value: "", listeners,
+      addEventListener(type, listener) { listeners[type] = listener; },
     });
   }
   elements.get("viewer-payload")!.textContent = JSON.stringify(embeddedViewerPayload(html));
@@ -904,7 +907,7 @@ function renderViewer(html: string) {
       documentElement: { dataset: {}, style: {} },
     },
     localStorage: { getItem: () => null },
-    window: {},
+    window: { clearTimeout() {}, setTimeout: (callback: () => void) => callback() },
     atob: (data: string) => Buffer.from(data, "base64").toString("binary"),
     TextDecoder,
   });
@@ -943,6 +946,36 @@ test("Claude keeps text and images with their segments across thinking and tools
       .map((match) => match[1]).filter((kind) => kind !== "work");
     assert.deepEqual(kinds, doc.events.map((event) => event.kind));
   }
+});
+
+test("search highlights quotes, angle brackets and ampersands without breaking entities", () => {
+  const text = 'Set "retries" for the R&D example <img src=x onerror=alert(1)> **bold**';
+  const rawText = [
+    { type: "session_meta", payload: { id: "search", cwd: "/tmp/project" } },
+    { type: "response_item", payload: { type: "message", role: "assistant", content: [{ type: "output_text", text }] } },
+    { type: "response_item", payload: { type: "function_call", name: "exec", call_id: "call-1", arguments: "{}" } },
+    { type: "response_item", payload: { type: "function_call_output", call_id: "call-1", output: text } },
+  ].map((line) => JSON.stringify(line)).join("\n");
+  const elements = renderViewer(buildSessionViewerHtml(parse(rawText), { embedMode: "normalized", rawText }));
+  const search = (query: string) => {
+    elements.get("search")!.listeners.input({ target: { value: query } });
+    return elements.get("events")!.innerHTML;
+  };
+  const count = (html: string, fragment: string) => html.split(fragment).length - 1;
+  for (const [query, marked] of [
+    ['"retries"', "<mark>&quot;retries&quot;</mark>"],
+    ["r&d", "<mark>R&amp;D</mark>"],
+    ["<img src", "<mark>&lt;img src</mark>"],
+    ["alert(1)", "<mark>alert(1)</mark>"],
+  ]) {
+    const html = search(query);
+    assert.equal(count(html, marked), 2, query);
+    assert.doesNotMatch(html, /<img|<script/u);
+  }
+  const html = search("amp");
+  assert.equal(count(html, "ex<mark>amp</mark>le"), 2);
+  assert.equal(count(html, "R&amp;D"), 2);
+  assert.match(html, /<strong>bold<\/strong>/u);
 });
 
 test("CLI bounds oversized JSONL reads and displays warnings in both exports", async (t) => {
